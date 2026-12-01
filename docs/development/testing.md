@@ -21,6 +21,7 @@ python3 scripts/test_api_endpoints.py --plane all
 python3 scripts/test_curl_examples.py --plane all
 python3 scripts/check_release_artifacts.py --ecosystem all
 python3 -m unittest discover -s scripts -p test_ci_policy.py
+python3 -m unittest discover -s scripts -p test_workflow_pins.py
 ```
 
 The endpoint and cURL runners exercise recorded transports. They establish
@@ -34,8 +35,9 @@ fixtures and consent described there. No silent skips may stand in for coverage.
 ## Documentation checks
 
 Run `python3 scripts/generate_api_docs.py --check` and
-`python3 scripts/check_api_docs.py`, then with
-`mkdocs-material>=9.7,<10` installed:
+`python3 scripts/check_api_docs.py`. Then install the documentation tools as CI
+does, with `python3 -m pip install --require-hashes -r .github/requirements/docs.txt`,
+and run:
 
 ```sh
 mkdocs build --strict --site-dir /tmp/postgrip-docs
@@ -79,12 +81,23 @@ selects documentation pushes and publishes the combined MkDocs/Jekyll site.
 
 Markdown selection and its gate are implemented in `scripts/ci_policy.py` and
 tested with real temporary Git merges in `scripts/test_ci_policy.py`.
+
+Every workflow pins its dependencies
+([design](../design/workflow-dependency-pins-20261201.md)). Remote actions use a
+full commit SHA with a `# vX.Y.Z` comment. Python tools install with
+`--require-hashes` from the locks in `.github/requirements/`, and each lock
+records the command that regenerates it from its `.in` file. Built wheels
+install with `--no-deps`, and Python builds run without isolation. Global npm
+installs name exact versions. `scripts/test_workflow_pins.py` enforces this in
+the `changes` job. Hosted runtime versions, such as Node `24` and Python `3.12`,
+still follow their version lines.
+
 Unlike
 [web CI](https://github.com/postgrip-io/postgrip-web/blob/main/docs/development/ci.md),
-the SDK still has tag-based action references, some unbounded jobs and CI concurrency
-that cancels superseded `main` runs. These are explicit CI gaps, not documentation
-claims that web's enforcement already exists here. Changing them requires a
-separate workflow design and validation. Web's six light/eight heavy self-hosted
+the SDK still has some unbounded jobs and CI concurrency that cancels superseded
+`main` runs. These are explicit CI gaps, not documentation claims that web's
+enforcement already exists here. Changing them requires a separate workflow
+design and validation. Web's six light/eight heavy self-hosted
 runner pool is not the runner configuration of these SDK workflows. No workflow
 here runs on self-hosted runners: the stage suites (`live-nightly.yml` and
 `live-pre-release.yml`) run from the private `postgrip-io/postgrip-sdk-live`
