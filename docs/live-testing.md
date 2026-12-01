@@ -24,7 +24,10 @@ web's stage actions or runners. Each run checks out this repository at the
 commit under test and runs its scripts, then reports the result on that commit
 as the `postgrip-sdk-live/nightly` or `postgrip-sdk-live/pre-release` status,
 linking the run ([design](design/live-suites-private-repository-20261109.md)).
-The production smoke stays here, on a GitHub-hosted runner.
+The production smoke stays here, on a GitHub-hosted runner. A job without the
+environment or its secrets builds the wheel. The smoke job installs that wheel
+with hash-locked dependencies. `POSTGRIP_TOKEN` reaches only the step that runs
+the read-only allowlist ([design](design/smoke-credential-isolation-20261201.md)).
 
 The fixture manager owns resource registration, destructive-operation consent,
 cleanup and reporting of remaining resources. Failed cleanup stays visible;

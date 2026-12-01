@@ -13,28 +13,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  live:
+  # Builds the wheel with no environment and no secrets, so build tooling never
+  # runs where the production token is available.
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: sdk-live-production-smoke
-    env:
-      POSTGRIP_URL: ${{ vars.POSTGRIP_URL }}
-      POSTGRIP_AGENT_URL: ${{ vars.POSTGRIP_AGENT_URL }}
-      POSTGRIP_WORKER_URL: ${{ vars.POSTGRIP_WORKER_URL }}
-      POSTGRIP_SERVICE_URL: ${{ vars.POSTGRIP_SERVICE_URL }}
-      POSTGRIP_TOKEN: ${{ secrets.POSTGRIP_TOKEN }}
-      POSTGRIP_LIVE_DISPOSABLE: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - name: Build and install the unified SDK
+      - name: Build the unified SDK wheel
         run: |
-          python -m pip install --require-hashes -r .github/requirements/build.txt -r .github/requirements/runtime.txt
+          python -m pip install --require-hashes -r .github/requirements/build.txt
           python -m build --wheel --no-isolation python
-          python -m pip install --no-deps "python/dist/postgrip-"*.whl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: production-smoke-wheel
+          path: python/dist/postgrip-*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+  live:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: sdk-live-production-smoke
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: production-smoke-wheel
+          path: ${{ runner.temp }}/production-smoke-wheel
+      - name: Install the wheel with hash-locked runtime dependencies
+        env:
+          WHEEL_DIR: ${{ runner.temp }}/production-smoke-wheel
+        run: |
+          python -m pip install --require-hashes -r .github/requirements/runtime.txt
+          python -m pip install --no-deps "$WHEEL_DIR"/postgrip-*.whl
       - name: Run hard-coded public read-only smoke allowlist
+        # The only step that receives the production token.
+        env:
+          POSTGRIP_URL: ${{ vars.POSTGRIP_URL }}
+          POSTGRIP_AGENT_URL: ${{ vars.POSTGRIP_AGENT_URL }}
+          POSTGRIP_WORKER_URL: ${{ vars.POSTGRIP_WORKER_URL }}
+          POSTGRIP_SERVICE_URL: ${{ vars.POSTGRIP_SERVICE_URL }}
+          POSTGRIP_TOKEN: ${{ secrets.POSTGRIP_TOKEN }}
+          POSTGRIP_LIVE_DISPOSABLE: "false"
         run: >-
           python3 scripts/test_live_api.py
           --tier production-smoke

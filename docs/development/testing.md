@@ -22,6 +22,7 @@ python3 scripts/test_curl_examples.py --plane all
 python3 scripts/check_release_artifacts.py --ecosystem all
 python3 -m unittest discover -s scripts -p test_ci_policy.py
 python3 -m unittest discover -s scripts -p test_workflow_pins.py
+python3 -m unittest discover -s scripts -p test_workflow_secrets.py
 ```
 
 The endpoint and cURL runners exercise recorded transports. They establish
@@ -91,6 +92,13 @@ install with `--no-deps`, and Python builds run without isolation. Global npm
 installs name exact versions. `scripts/test_workflow_pins.py` enforces this in
 the `changes` job. Hosted runtime versions, such as Node `24` and Python `3.12`,
 still follow their version lines.
+
+A `${{ secrets.* }}` expression appears only in the `env:` or `with:` of the
+step that uses it, or in a reusable-workflow call's `secrets:`. It never appears
+in workflow-level or job-level `env:`, and it is never interpolated into a
+`run:` script. A step that receives a secret does not install or build. In
+`changes`, `scripts/test_workflow_secrets.py` enforces this
+([design](../design/smoke-credential-isolation-20261201.md)).
 
 Unlike
 [web CI](https://github.com/postgrip-io/postgrip-web/blob/main/docs/development/ci.md),
