@@ -27,6 +27,7 @@ import (
 
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/activity"
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/client"
+	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/example/internal/exampleruntime"
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/worker"
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/workflow"
 )
@@ -36,15 +37,7 @@ const (
 	defaultWorkflowRuns     = 5
 	defaultStepSleepSeconds = 13
 	defaultRunTimeout       = 5 * time.Minute
-	defaultRuntimeImage     = "golang:1.25-bookworm"
-	defaultRuntimeCommand   = "sh"
-	defaultRuntimeRef       = "8b4e5df94c646350b51c0162d7030b1d38830f73"
 )
-
-var defaultRuntimeArgs = []string{
-	"-lc",
-	`git init /tmp/postgrip-sdks && cd /tmp/postgrip-sdks && git remote add origin https://github.com/postgrip-io/postgrip-sdks.git && git fetch --depth 1 origin "${SDK_EXAMPLE_RUNTIME_REF:-main}" && git checkout --detach FETCH_HEAD && cd go && PATH=/usr/local/go/bin:$PATH go run ./agent/example/longrun`,
-}
 
 func main() {
 	loadExampleEnv()
@@ -258,35 +251,45 @@ func rootSignalContext() context.Context {
 }
 
 func submitManagedRuntime(ctx context.Context, conn *client.Connection) {
-	command := envOr("SDK_EXAMPLE_RUNTIME_COMMAND", envOr("POSTGRIP_EXAMPLE_RUNTIME_COMMAND", defaultRuntimeCommand))
-	args := envJSONStringsAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON", "SDK_EXAMPLE_RUNTIME_ARGS_JSON"}, defaultRuntimeArgs)
-	runLabel := envOrAny([]string{"POSTGRIP_EXAMPLE_RUN_LABEL", "SDK_EXAMPLE_RUN_LABEL"}, "PostGrip")
-	runtimeQueue := envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_QUEUE", "SDK_EXAMPLE_RUNTIME_QUEUE"}, client.DefaultQueue)
-	childQueue := envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_CHILD_QUEUE", "SDK_EXAMPLE_RUNTIME_CHILD_QUEUE"}, fmt.Sprintf("sdk-runtime-%s-%d", slug(runLabel), time.Now().UnixNano()))
-	task, err := client.New(conn).Task.WorkflowRuntime(ctx, client.WorkflowRuntimeInput{
-		Namespace:      client.DefaultNamespace,
-		Queue:          runtimeQueue,
-		Image:          envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_IMAGE", "SDK_EXAMPLE_RUNTIME_IMAGE"}, defaultRuntimeImage),
-		Command:        command,
-		Args:           args,
-		RuntimeQueue:   childQueue,
-		WorkingDir:     envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR", "SDK_EXAMPLE_RUNTIME_WORKING_DIR"}, ""),
-		PullPolicy:     envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY", "SDK_EXAMPLE_RUNTIME_PULL_POLICY"}, ""),
-		TimeoutSeconds: envIntAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_TIMEOUT_SECONDS", "SDK_EXAMPLE_RUNTIME_TIMEOUT_SECONDS"}, 900),
-		Env: map[string]string{
-			"SDK_EXAMPLE_RUN_LABEL":                runLabel,
-			"SDK_EXAMPLE_WORKFLOW_RUNS":            fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_WORKFLOW_RUNS", "SDK_EXAMPLE_WORKFLOW_RUNS"}, defaultWorkflowRuns)),
-			"SDK_EXAMPLE_STEPS":                    fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_STEPS", "SDK_EXAMPLE_STEPS"}, defaultStepsPerWorkflow)),
-			"SDK_EXAMPLE_STEP_SLEEP_SECONDS":       fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_STEP_SLEEP_SECONDS", "SDK_EXAMPLE_STEP_SLEEP_SECONDS"}, defaultStepSleepSeconds)),
-			"SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS": fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS", "SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS"}, int(defaultRunTimeout/time.Second))),
-			"SDK_EXAMPLE_RUNTIME_REF":              envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_REF", "SDK_EXAMPLE_RUNTIME_REF"}, defaultRuntimeRef),
-		},
-		LeaseTimeoutSeconds: envIntAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_LEASE_TIMEOUT_SECONDS", "SDK_EXAMPLE_RUNTIME_LEASE_TIMEOUT_SECONDS"}, 30),
-	})
+	input, err := workflowRuntimeInput()
+	if err != nil {
+		log.Fatal(err)
+	}
+	task, err := client.New(conn).Task.WorkflowRuntime(ctx, input)
 	if err != nil {
 		log.Fatalf("submit workflow runtime: %v", err)
 	}
-	log.Printf("submitted managed workflow runtime task=%s queue=%s child_queue=%s command=%s args=%v", task.ID, runtimeQueue, childQueue, command, args)
+	log.Printf("submitted managed workflow runtime task=%s queue=%s child_queue=%s command=%s args=%v", task.ID, input.Queue, input.RuntimeQueue, input.Command, input.Args)
+}
+
+// workflowRuntimeInput builds the managed runtime task from the pinned
+// defaults and the launcher's overrides. Its environment holds only
+// non-secret example settings; the host Agent injects the delegated runtime
+// session.
+func workflowRuntimeInput() (client.WorkflowRuntimeInput, error) {
+	env, err := exampleruntime.SourceEnv(os.Getenv)
+	if err != nil {
+		return client.WorkflowRuntimeInput{}, err
+	}
+	runLabel := envOrAny([]string{"POSTGRIP_EXAMPLE_RUN_LABEL", "SDK_EXAMPLE_RUN_LABEL"}, "PostGrip")
+	env["SDK_EXAMPLE_RUN_LABEL"] = runLabel
+	env["SDK_EXAMPLE_WORKFLOW_RUNS"] = fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_WORKFLOW_RUNS", "SDK_EXAMPLE_WORKFLOW_RUNS"}, defaultWorkflowRuns))
+	env["SDK_EXAMPLE_STEPS"] = fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_STEPS", "SDK_EXAMPLE_STEPS"}, defaultStepsPerWorkflow))
+	env["SDK_EXAMPLE_STEP_SLEEP_SECONDS"] = fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_STEP_SLEEP_SECONDS", "SDK_EXAMPLE_STEP_SLEEP_SECONDS"}, defaultStepSleepSeconds))
+	env["SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS"] = fmt.Sprint(envIntAny([]string{"POSTGRIP_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS", "SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS"}, int(defaultRunTimeout/time.Second)))
+	return client.WorkflowRuntimeInput{
+		Namespace:           client.DefaultNamespace,
+		Queue:               envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_QUEUE", "SDK_EXAMPLE_RUNTIME_QUEUE"}, client.DefaultQueue),
+		Image:               envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_IMAGE", "SDK_EXAMPLE_RUNTIME_IMAGE"}, exampleruntime.Image),
+		Command:             envOr("SDK_EXAMPLE_RUNTIME_COMMAND", envOr("POSTGRIP_EXAMPLE_RUNTIME_COMMAND", exampleruntime.Command)),
+		Args:                envJSONStringsAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON", "SDK_EXAMPLE_RUNTIME_ARGS_JSON"}, exampleruntime.Args("longrun")),
+		RuntimeQueue:        envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_CHILD_QUEUE", "SDK_EXAMPLE_RUNTIME_CHILD_QUEUE"}, fmt.Sprintf("sdk-runtime-%s-%d", slug(runLabel), time.Now().UnixNano())),
+		WorkingDir:          envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR", "SDK_EXAMPLE_RUNTIME_WORKING_DIR"}, ""),
+		PullPolicy:          envOrAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY", "SDK_EXAMPLE_RUNTIME_PULL_POLICY"}, ""),
+		TimeoutSeconds:      envIntAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_TIMEOUT_SECONDS", "SDK_EXAMPLE_RUNTIME_TIMEOUT_SECONDS"}, 900),
+		LeaseTimeoutSeconds: envIntAny([]string{"POSTGRIP_EXAMPLE_RUNTIME_LEASE_TIMEOUT_SECONDS", "SDK_EXAMPLE_RUNTIME_LEASE_TIMEOUT_SECONDS"}, 30),
+		Env:                 env,
+	}, nil
 }
 
 func envJSONStringsAny(keys []string, fallback []string) []string {

@@ -27,20 +27,10 @@ import (
 
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/activity"
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/client"
+	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/example/internal/exampleruntime"
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/worker"
 	"github.com/postgrip-io/postgrip-agent-sdks/go/agent/workflow"
 )
-
-const (
-	defaultRuntimeImage   = "golang:1.25-bookworm"
-	defaultRuntimeCommand = "sh"
-	defaultRuntimeRef     = "8b4e5df94c646350b51c0162d7030b1d38830f73"
-)
-
-var defaultRuntimeArgs = []string{
-	"-lc",
-	`git init /tmp/postgrip-sdks && cd /tmp/postgrip-sdks && git remote add origin https://github.com/postgrip-io/postgrip-sdks.git && git fetch --depth 1 origin "${SDK_EXAMPLE_RUNTIME_REF:-main}" && git checkout --detach FETCH_HEAD && cd go && PATH=/usr/local/go/bin:$PATH go run ./agent/example/greeting`,
-}
 
 func main() {
 	loadExampleEnv()
@@ -157,33 +147,45 @@ func envOr(key, fallback string) string {
 }
 
 func submitManagedRuntime(ctx context.Context, conn *client.Connection) {
-	args := defaultRuntimeArgs
+	input, err := workflowRuntimeInput()
+	if err != nil {
+		log.Fatal(err)
+	}
+	task, err := client.New(conn).Task.WorkflowRuntime(ctx, input)
+	if err != nil {
+		log.Fatalf("submit workflow runtime: %v", err)
+	}
+	log.Printf("submitted managed workflow runtime task=%s queue=%s runtime_queue=%s", task.ID, input.Queue, input.RuntimeQueue)
+}
+
+// workflowRuntimeInput builds the managed runtime task from the pinned
+// defaults and the launcher's overrides. Its environment holds only
+// non-secret example settings; the host Agent injects the delegated runtime
+// session.
+func workflowRuntimeInput() (client.WorkflowRuntimeInput, error) {
+	args := exampleruntime.Args("greeting")
 	argsJSON := envOr("SDK_EXAMPLE_RUNTIME_ARGS_JSON", os.Getenv("POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON"))
 	if argsJSON != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			log.Fatalf("invalid SDK_EXAMPLE_RUNTIME_ARGS_JSON: %v", err)
+			return client.WorkflowRuntimeInput{}, fmt.Errorf("invalid SDK_EXAMPLE_RUNTIME_ARGS_JSON: %w", err)
 		}
 	}
-	queue := envOr("SDK_EXAMPLE_RUNTIME_QUEUE", envOr("POSTGRIP_EXAMPLE_RUNTIME_QUEUE", client.DefaultQueue))
-	runtimeQueue := envOr("SDK_EXAMPLE_RUNTIME_CHILD_QUEUE", envOr("POSTGRIP_EXAMPLE_RUNTIME_CHILD_QUEUE", fmt.Sprintf("postgrip-greeting-%d", time.Now().UnixNano())))
-	task, err := client.New(conn).Task.WorkflowRuntime(ctx, client.WorkflowRuntimeInput{
+	env, err := exampleruntime.SourceEnv(os.Getenv)
+	if err != nil {
+		return client.WorkflowRuntimeInput{}, err
+	}
+	env["SDK_EXAMPLE_GREETING_NAME"] = envOr("SDK_EXAMPLE_GREETING_NAME", "PostGrip")
+	return client.WorkflowRuntimeInput{
 		Namespace:           client.DefaultNamespace,
-		Queue:               queue,
-		Image:               envOr("SDK_EXAMPLE_RUNTIME_IMAGE", envOr("POSTGRIP_EXAMPLE_RUNTIME_IMAGE", defaultRuntimeImage)),
-		Command:             envOr("SDK_EXAMPLE_RUNTIME_COMMAND", envOr("POSTGRIP_EXAMPLE_RUNTIME_COMMAND", defaultRuntimeCommand)),
+		Queue:               envOr("SDK_EXAMPLE_RUNTIME_QUEUE", envOr("POSTGRIP_EXAMPLE_RUNTIME_QUEUE", client.DefaultQueue)),
+		Image:               envOr("SDK_EXAMPLE_RUNTIME_IMAGE", envOr("POSTGRIP_EXAMPLE_RUNTIME_IMAGE", exampleruntime.Image)),
+		Command:             envOr("SDK_EXAMPLE_RUNTIME_COMMAND", envOr("POSTGRIP_EXAMPLE_RUNTIME_COMMAND", exampleruntime.Command)),
 		Args:                args,
-		RuntimeQueue:        runtimeQueue,
+		RuntimeQueue:        envOr("SDK_EXAMPLE_RUNTIME_CHILD_QUEUE", envOr("POSTGRIP_EXAMPLE_RUNTIME_CHILD_QUEUE", fmt.Sprintf("postgrip-greeting-%d", time.Now().UnixNano()))),
 		WorkingDir:          envOr("SDK_EXAMPLE_RUNTIME_WORKING_DIR", os.Getenv("POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR")),
 		PullPolicy:          envOr("SDK_EXAMPLE_RUNTIME_PULL_POLICY", os.Getenv("POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY")),
 		TimeoutSeconds:      300,
 		LeaseTimeoutSeconds: 30,
-		Env: map[string]string{
-			"SDK_EXAMPLE_GREETING_NAME": envOr("SDK_EXAMPLE_GREETING_NAME", "PostGrip"),
-			"SDK_EXAMPLE_RUNTIME_REF":   envOr("POSTGRIP_EXAMPLE_RUNTIME_REF", envOr("SDK_EXAMPLE_RUNTIME_REF", defaultRuntimeRef)),
-		},
-	})
-	if err != nil {
-		log.Fatalf("submit workflow runtime: %v", err)
-	}
-	log.Printf("submitted managed workflow runtime task=%s queue=%s runtime_queue=%s", task.ID, queue, runtimeQueue)
+		Env:                 env,
+	}, nil
 }

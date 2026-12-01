@@ -27,6 +27,7 @@ from datetime import timedelta
 from postgrip.agent import Agent, Client, activity, workflow
 
 from example.env import load_example_env
+from example.runtime import RUNTIME_COMMAND, RUNTIME_IMAGE, runtime_args, runtime_source_env
 
 load_example_env()
 
@@ -78,13 +79,6 @@ WORKFLOW_RUNS = env_int_any(["POSTGRIP_EXAMPLE_WORKFLOW_RUNS", "SDK_EXAMPLE_WORK
 STEP_SLEEP_SECONDS = env_int_any(["POSTGRIP_EXAMPLE_STEP_SLEEP_SECONDS", "SDK_EXAMPLE_STEP_SLEEP_SECONDS"], 13)
 WORKFLOW_TIMEOUT_SECONDS = env_int_any(["POSTGRIP_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS", "SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS"], 5 * 60)
 RUN_LABEL = env_any(["POSTGRIP_EXAMPLE_RUN_LABEL", "SDK_EXAMPLE_RUN_LABEL"], "PostGrip")
-DEFAULT_RUNTIME_IMAGE = "python:3.13-slim"
-DEFAULT_RUNTIME_COMMAND = "sh"
-DEFAULT_RUNTIME_REF = "da9cb81c9dc6f05efaf5e856248224d2ae06d173"
-DEFAULT_RUNTIME_ARGS = [
-    "-lc",
-    "python -m pip install cryptography >/dev/null && python -c \"import os,urllib.request,zipfile,io; ref=os.environ.get('SDK_EXAMPLE_RUNTIME_REF','main'); data=urllib.request.urlopen(f'https://github.com/postgrip-io/postgrip-sdks/archive/{ref}.zip').read(); zipfile.ZipFile(io.BytesIO(data)).extractall('/tmp')\" && cd /tmp/postgrip-sdks-*/python && PYTHONPATH=src python -m example.longrun",
-]
 
 
 @activity.defn(name="processStep")
@@ -168,14 +162,14 @@ async def submit_managed_runtime() -> None:
         f"sdk-runtime-{slug(RUN_LABEL)}-{uuid.uuid4().hex[:8]}",
     )
     args_json = os.environ.get("SDK_EXAMPLE_RUNTIME_ARGS_JSON") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON")
-    args = json.loads(args_json) if args_json else DEFAULT_RUNTIME_ARGS
+    args = json.loads(args_json) if args_json else runtime_args("longrun")
     if not isinstance(args, list) or any(not isinstance(item, str) for item in args):
         raise RuntimeError("SDK_EXAMPLE_RUNTIME_ARGS_JSON must be a JSON array of strings")
     task = client.task.workflow_runtime(
         queue=queue,
         runtime_queue=runtime_queue,
-        image=env_any(["POSTGRIP_EXAMPLE_RUNTIME_IMAGE", "SDK_EXAMPLE_RUNTIME_IMAGE"], DEFAULT_RUNTIME_IMAGE),
-        command=env_any(["POSTGRIP_EXAMPLE_RUNTIME_COMMAND", "SDK_EXAMPLE_RUNTIME_COMMAND"], DEFAULT_RUNTIME_COMMAND),
+        image=env_any(["POSTGRIP_EXAMPLE_RUNTIME_IMAGE", "SDK_EXAMPLE_RUNTIME_IMAGE"], RUNTIME_IMAGE),
+        command=env_any(["POSTGRIP_EXAMPLE_RUNTIME_COMMAND", "SDK_EXAMPLE_RUNTIME_COMMAND"], RUNTIME_COMMAND),
         args=args,
         working_dir=env_optional(["POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR", "SDK_EXAMPLE_RUNTIME_WORKING_DIR"]),
         pull_policy=env_optional(["POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY", "SDK_EXAMPLE_RUNTIME_PULL_POLICY"]),
@@ -187,7 +181,7 @@ async def submit_managed_runtime() -> None:
             "SDK_EXAMPLE_STEPS": str(STEPS_PER_WORKFLOW),
             "SDK_EXAMPLE_STEP_SLEEP_SECONDS": str(STEP_SLEEP_SECONDS),
             "SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS": str(WORKFLOW_TIMEOUT_SECONDS),
-            "SDK_EXAMPLE_RUNTIME_REF": env_any(["POSTGRIP_EXAMPLE_RUNTIME_REF", "SDK_EXAMPLE_RUNTIME_REF"], DEFAULT_RUNTIME_REF),
+            **runtime_source_env(),
         },
     )
     print(f"submitted managed workflow runtime task={task['id']} queue={queue} runtime_queue={runtime_queue}", flush=True)

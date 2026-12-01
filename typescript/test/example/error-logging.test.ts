@@ -1,20 +1,10 @@
-import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { AgentAPIError } from '../../src/agent/errors.js';
 import { describeExampleError } from '../../example/errors.js';
+import { fixture, requireBuiltPackage, runExample, runnableExamples } from './run-example.js';
 
-const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const exampleDir = join(packageRoot, 'example');
-const rejectFetch = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures/reject-fetch.ts');
+const rejectFetch = fixture('reject-fetch.ts');
 const SECRETS = ['BODY-SECRET', 'DETAILS-SECRET', 'MESSAGE-SECRET'];
-
-// Every runnable example: a module with a top-level `main()` failure handler.
-const runnableExamples = readdirSync(exampleDir)
-  .filter((name) => name.endsWith('.ts'))
-  .filter((name) => /^main\(\)\.catch\(/m.test(readFileSync(join(exampleDir, name), 'utf8')));
 
 function apiError(): AgentAPIError {
   return new AgentAPIError({
@@ -54,20 +44,14 @@ describe('describeExampleError', () => {
 });
 
 describe('runnable examples', () => {
-  beforeAll(() => {
-    if (!existsSync(join(packageRoot, 'dist/agent/index.js'))) {
-      throw new Error('examples import @postgrip/sdk/agent from dist; run `bun run build` first');
-    }
-  });
+  beforeAll(requireBuiltPackage);
 
   it('finds the runnable examples', () => {
     expect(runnableExamples).toEqual(expect.arrayContaining(['greeting.ts', 'longrun.ts']));
   });
 
   it.each(runnableExamples)('%s logs only approved fields when the API rejects a request', async (name) => {
-    const { code, stdout, stderr } = await runExample(name, {
-      PATH: process.env.PATH ?? '',
-      HOME: process.env.HOME ?? '',
+    const { code, stdout, stderr } = await runExample(name, rejectFetch, {
       POSTGRIP_AGENT_URL: 'https://agent.example.test',
       POSTGRIP_AGENT_TOKEN: 'example-test-token',
       POSTGRIP_AGENT_MANAGED_RUNTIME: 'false',
@@ -80,15 +64,3 @@ describe('runnable examples', () => {
     for (const secret of SECRETS) expect(stdout + stderr).not.toContain(secret);
   }, 30_000);
 });
-
-function runExample(name: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn('bun', ['--preload', rejectFetch, join('example', name)], { cwd: packageRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-    child.on('error', rejectRun);
-    child.on('close', (code) => resolveRun({ code, stdout, stderr }));
-  });
-}

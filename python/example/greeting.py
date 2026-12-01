@@ -25,16 +25,9 @@ import uuid
 from postgrip.agent import Agent, Client, activity, workflow
 
 from example.env import load_example_env
+from example.runtime import RUNTIME_COMMAND, RUNTIME_IMAGE, runtime_args, runtime_source_env
 
 load_example_env()
-
-DEFAULT_RUNTIME_IMAGE = "python:3.13-slim"
-DEFAULT_RUNTIME_COMMAND = "sh"
-DEFAULT_RUNTIME_REF = "da9cb81c9dc6f05efaf5e856248224d2ae06d173"
-DEFAULT_RUNTIME_ARGS = [
-    "-lc",
-    "python -m pip install cryptography >/dev/null && python -c \"import os,urllib.request,zipfile,io; ref=os.environ.get('SDK_EXAMPLE_RUNTIME_REF','main'); data=urllib.request.urlopen(f'https://github.com/postgrip-io/postgrip-sdks/archive/{ref}.zip').read(); zipfile.ZipFile(io.BytesIO(data)).extractall('/tmp')\" && cd /tmp/postgrip-sdks-*/python && PYTHONPATH=src python -m example.greeting",
-]
 
 
 @activity.defn(name="live_greet")
@@ -94,7 +87,7 @@ async def submit_managed_runtime() -> None:
     address = os.environ.get("POSTGRIP_AGENT_URL") or os.environ.get("POSTGRIP_AGENT_LIVE_SERVER_URL") or "https://agentorchestrator1.postgrip.io"
     client = await Client.connect(address, headers=agent_token_headers())
     args_json = os.environ.get("SDK_EXAMPLE_RUNTIME_ARGS_JSON") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON")
-    args = json.loads(args_json) if args_json else DEFAULT_RUNTIME_ARGS
+    args = json.loads(args_json) if args_json else runtime_args("greeting")
     if not isinstance(args, list) or any(not isinstance(item, str) for item in args):
         raise RuntimeError("SDK_EXAMPLE_RUNTIME_ARGS_JSON must be a JSON array of strings")
     queue = os.environ.get("SDK_EXAMPLE_RUNTIME_QUEUE") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_QUEUE") or "default"
@@ -102,8 +95,8 @@ async def submit_managed_runtime() -> None:
     task = client.task.workflow_runtime(
         queue=queue,
         runtime_queue=runtime_queue,
-        image=os.environ.get("SDK_EXAMPLE_RUNTIME_IMAGE") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_IMAGE") or DEFAULT_RUNTIME_IMAGE,
-        command=os.environ.get("SDK_EXAMPLE_RUNTIME_COMMAND") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_COMMAND") or DEFAULT_RUNTIME_COMMAND,
+        image=os.environ.get("SDK_EXAMPLE_RUNTIME_IMAGE") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_IMAGE") or RUNTIME_IMAGE,
+        command=os.environ.get("SDK_EXAMPLE_RUNTIME_COMMAND") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_COMMAND") or RUNTIME_COMMAND,
         args=args,
         working_dir=os.environ.get("SDK_EXAMPLE_RUNTIME_WORKING_DIR") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR"),
         pull_policy=os.environ.get("SDK_EXAMPLE_RUNTIME_PULL_POLICY") or os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY"),
@@ -111,8 +104,7 @@ async def submit_managed_runtime() -> None:
         lease_timeout_seconds=30,
         env={
             "SDK_EXAMPLE_GREETING_NAME": os.environ.get("SDK_EXAMPLE_GREETING_NAME", "PostGrip"),
-            "SDK_EXAMPLE_RUNTIME_REF": os.environ.get("POSTGRIP_EXAMPLE_RUNTIME_REF")
-            or os.environ.get("SDK_EXAMPLE_RUNTIME_REF", DEFAULT_RUNTIME_REF),
+            **runtime_source_env(),
         },
     )
     print(f"submitted managed workflow runtime task={task['id']} queue={queue} runtime_queue={runtime_queue}", flush=True)

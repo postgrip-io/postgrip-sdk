@@ -26,6 +26,7 @@ import {
 } from '@postgrip/sdk/agent';
 import { loadExampleEnv } from './env';
 import { exitWithExampleError } from './errors';
+import { RUNTIME_COMMAND, RUNTIME_IMAGE, runtimeArgs, runtimeSourceEnv } from './runtime';
 
 loadExampleEnv(import.meta.url);
 
@@ -34,13 +35,6 @@ const WORKFLOW_RUNS = readPositiveIntegerAny(['POSTGRIP_EXAMPLE_WORKFLOW_RUNS', 
 const STEP_SLEEP_MS = readPositiveIntegerAny(['POSTGRIP_EXAMPLE_STEP_SLEEP_SECONDS', 'SDK_EXAMPLE_STEP_SLEEP_SECONDS'], 13) * 1000;
 const WORKFLOW_TIMEOUT_MS = readPositiveIntegerAny(['POSTGRIP_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS', 'SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS'], 5 * 60) * 1000;
 const RUN_LABEL = envAny(['POSTGRIP_EXAMPLE_RUN_LABEL', 'SDK_EXAMPLE_RUN_LABEL'], 'PostGrip');
-const DEFAULT_RUNTIME_IMAGE = 'oven/bun:1';
-const DEFAULT_RUNTIME_COMMAND = 'sh';
-const DEFAULT_RUNTIME_ARGS = [
-  '-lc',
-  'apt-get update >/dev/null && apt-get install -y git >/dev/null && git clone --depth 1 https://github.com/postgrip-io/postgrip-sdks.git /tmp/postgrip-sdks && cd /tmp/postgrip-sdks/typescript && bun install --frozen-lockfile && bun run build && bun run example/longrun.ts',
-];
-
 const activities = {
   async processStep(name: string, step: number): Promise<string> {
     const result = `processed step ${step} for ${name}`;
@@ -177,12 +171,12 @@ async function submitManagedRuntime(): Promise<void> {
   const runtimeQueue = envAny(['POSTGRIP_EXAMPLE_RUNTIME_CHILD_QUEUE', 'SDK_EXAMPLE_RUNTIME_CHILD_QUEUE'], `sdk-runtime-${slug(RUN_LABEL)}-${crypto.randomUUID().slice(0, 8)}`);
   const args = readStringArrayJSON('SDK_EXAMPLE_RUNTIME_ARGS_JSON')
     ?? readStringArrayJSON('POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON')
-    ?? DEFAULT_RUNTIME_ARGS;
+    ?? runtimeArgs('longrun');
   const task = await client.task.workflowRuntime({
     queue,
     runtimeQueue,
-    image: envAny(['POSTGRIP_EXAMPLE_RUNTIME_IMAGE', 'SDK_EXAMPLE_RUNTIME_IMAGE'], DEFAULT_RUNTIME_IMAGE),
-    command: envAny(['POSTGRIP_EXAMPLE_RUNTIME_COMMAND', 'SDK_EXAMPLE_RUNTIME_COMMAND'], DEFAULT_RUNTIME_COMMAND),
+    image: envAny(['POSTGRIP_EXAMPLE_RUNTIME_IMAGE', 'SDK_EXAMPLE_RUNTIME_IMAGE'], RUNTIME_IMAGE),
+    command: envAny(['POSTGRIP_EXAMPLE_RUNTIME_COMMAND', 'SDK_EXAMPLE_RUNTIME_COMMAND'], RUNTIME_COMMAND),
     args,
     working_dir: envOptional(['POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR', 'SDK_EXAMPLE_RUNTIME_WORKING_DIR']),
     pull_policy: envOptional(['POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY', 'SDK_EXAMPLE_RUNTIME_PULL_POLICY']) as 'always' | 'missing' | 'never' | undefined,
@@ -194,6 +188,7 @@ async function submitManagedRuntime(): Promise<void> {
       SDK_EXAMPLE_STEPS: String(STEPS_PER_WORKFLOW),
       SDK_EXAMPLE_STEP_SLEEP_SECONDS: String(STEP_SLEEP_MS / 1000),
       SDK_EXAMPLE_WORKFLOW_TIMEOUT_SECONDS: String(WORKFLOW_TIMEOUT_MS / 1000),
+      ...runtimeSourceEnv(),
     },
   });
   console.log(`submitted managed workflow runtime task=${task.id} queue=${queue} runtimeQueue=${runtimeQueue}`);
