@@ -225,6 +225,12 @@ func (w *workflowContext) Sleep(d time.Duration) error {
 				if err := w.applyDurableUpdatesBefore(true, firedIndex); err != nil {
 					return err
 				}
+				// A pending update recorded before the fire stops replay at
+				// its boundary, as before a command, so its live handler runs
+				// at the time its completed replay will observe.
+				if update, ok := w.replay.NextUpdateBefore(firedIndex); ok && !update.Completed && !update.Failed && w.updateHandlers[update.Name] != nil {
+					return workflow.NewSuspended("workflow replay reached pending update %s", update.Name)
+				}
 				w.replay.ObserveTimerFired(firedIndex)
 				return w.afterDurableCommand(nil)
 			}

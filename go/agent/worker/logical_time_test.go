@@ -134,6 +134,84 @@ func TestWorkflowNowFallsBackToWorkflowTaskCreation(t *testing.T) {
 	}
 }
 
+// A live update accepted between TimerStarted and TimerFired runs at its own
+// boundary, before the fire, observing the time its completed replay will.
+func TestLiveUpdateBeforeTimerFireObservesReplayClock(t *testing.T) {
+	t.Parallel()
+	events := func(completed bool) string {
+		items := []string{
+			`{"id":"e1","workflow_id":"workflow-1","type":"WorkflowExecutionStarted","created_at":"2026-03-01T08:00:00Z"}`,
+			`{"id":"e2","workflow_id":"workflow-1","task_id":"tmr-1","type":"TimerStarted","attributes":{"duration_ms":60000},"created_at":"2026-03-01T08:00:01Z"}`,
+			`{"id":"e3","workflow_id":"workflow-1","task_id":"update-task-1","type":"WorkflowUpdateAccepted","attributes":{"update_name":"stamp","args":[]},"created_at":"2026-03-01T08:00:20Z"}`,
+		}
+		if completed {
+			items = append(items, `{"id":"e4","workflow_id":"workflow-1","task_id":"update-task-1","type":"WorkflowUpdateCompleted","attributes":{"update_name":"stamp","args":[]},"created_at":"2026-03-01T08:00:21Z"}`)
+		}
+		items = append(items, `{"id":"e5","workflow_id":"workflow-1","task_id":"tmr-1","type":"TimerFired","created_at":"2026-03-01T08:01:01Z"}`)
+		return `{"items":[` + strings.Join(items, ",") + `]}`
+	}
+	serve := func(history string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/workflows/run-1":
+				_, _ = w.Write([]byte(`{"id":"workflow-1","run_id":"run-1","namespace":"default","type":"Stamp","queue":"default","task_id":"workflow-task-1","state":"running","created_at":"2026-03-01T08:00:00Z","updated_at":"2026-03-01T08:00:00Z"}`))
+			case "/api/v1/tasks/workflow-task-1":
+				_, _ = w.Write([]byte(`{"id":"workflow-task-1","namespace":"default","queue":"default","type":"workflow:Stamp","state":"blocked","attempt":1,"lease_timeout_seconds":30,"payload":{"workflowType":"Stamp","workflowId":"workflow-1","runId":"run-1","args":[]},"created_at":"2026-03-01T08:00:00Z","updated_at":"2026-03-01T08:00:00Z"}`))
+			case "/api/v1/workflows/run-1/history", "/api/v1/workflows/workflow-1/history":
+				_, _ = w.Write([]byte(history))
+			case "/api/v1/tasks/update-task-1":
+				_, _ = w.Write([]byte(`{"id":"update-task-1","namespace":"default","queue":"default","type":"update:Stamp","state":"leased","attempt":1,"lease_timeout_seconds":30,"payload":{"workflowTaskId":"workflow-task-1"},"created_at":"2026-03-01T08:00:20Z","updated_at":"2026-03-01T08:00:20Z"}`))
+			default:
+				http.Error(w, "unexpected request "+r.Method+" "+r.URL.Path, http.StatusBadRequest)
+			}
+		}))
+	}
+	var replayed string
+	newWorker := func(server *httptest.Server) *Worker {
+		conn, err := client.NewConnection(client.ConnectionOptions{Address: server.URL, InsecureDevelopment: true, AuthToken: "management-token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SeedAgentSession("agent-1", "agent-token", time.Now().Add(time.Hour))
+		w, err := New(Options{Connection: conn, AgentID: "agent-1", Workflows: workflow.Registry{"Stamp": func(ctx workflow.Context, _ []any) (any, error) {
+			if err := ctx.SetUpdateHandler("stamp", func([]any) (any, error) {
+				replayed = ctx.Now().Format(time.RFC3339)
+				return replayed, nil
+			}); err != nil {
+				return nil, err
+			}
+			return nil, ctx.Sleep(time.Minute)
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+
+	live := serve(events(false))
+	defer live.Close()
+	payload, _ := json.Marshal(client.WorkflowUpdatePayload{WorkflowID: "workflow-1", WorkflowRunID: "run-1", WorkflowType: "Stamp", UpdateName: "stamp", Args: json.RawMessage(`[]`)})
+	result, err := newWorker(live).runWorkflowUpdate(context.Background(), &client.Task{
+		ID: "update-task-1", Type: "update:Stamp", Namespace: "default", Queue: "default", Payload: payload,
+	})
+	if err != nil {
+		t.Fatalf("runWorkflowUpdate: %v", err)
+	}
+
+	completed := serve(events(true))
+	defer completed.Close()
+	if _, err := newWorker(completed).runWorkflow(context.Background(), &client.Task{
+		ID: "workflow-task-1", Namespace: "default", Queue: "default", Type: client.TaskTypePrefixWorkflow + "Stamp",
+		Payload: json.RawMessage(`{"workflowType":"Stamp","workflowId":"workflow-1","runId":"run-1","args":[]}`),
+	}); err != nil {
+		t.Fatalf("runWorkflow: %v", err)
+	}
+	if result.Value != "2026-03-01T08:00:20Z" || replayed != result.Value {
+		t.Fatalf("live update clock = %v, completed replay clock = %v; want 2026-03-01T08:00:20Z both", result.Value, replayed)
+	}
+}
+
 // A completed update recorded between TimerStarted and TimerFired observes
 // the same clock value whether or not the fire was recorded when it replayed.
 func TestUpdateBeforeTimerFireObservesSameClock(t *testing.T) {

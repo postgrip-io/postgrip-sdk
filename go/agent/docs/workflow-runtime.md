@@ -56,7 +56,8 @@ has none, the workflow task's creation time) and moves forward, never back,
 to the recorded time of each command the replay consumes, each fired timer the
 workflow resolves, each update boundary applied and the cancellation request
 once observed. An update recorded before a timer's fire applies first, at its
-own time. Values are UTC, truncated to whole milliseconds, so every replay of
+own time; while such an update is still pending, replay stops at it instead of
+resolving the timer. Values are UTC, truncated to whole milliseconds, so every replay of
 the same history observes the same time at the same point and takes the same
 time-dependent branch. Activity and child outcomes and signals do not move it:
 after them it still shows the latest consumed event. A new timer's deadline is

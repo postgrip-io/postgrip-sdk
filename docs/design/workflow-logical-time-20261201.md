@@ -41,7 +41,11 @@ logical-clock rules:
    observed, and in Go of each update boundary it applies.
 3. In Go, a fired timer first applies, in deferred mode, the update boundaries
    recorded before its `TimerFired` event, so their handlers observe the same
-   time whether or not the fire was recorded when they replayed. Python still
+   time whether or not the fire was recorded when they replayed. A pending
+   update with a registered handler recorded before the fire stops replay at
+   its boundary (suspension), as a pending update before a command does, so
+   the update task's live handler runs before the fire and observes the time
+   its completed replay later observes. Python still
    replays completed updates at handler registration (conformance slice 3), so
    positional update boundaries and rule 3 do not apply there yet.
 4. Activity and child completion, signals and unconsumed events never move it.
@@ -85,8 +89,10 @@ duration); arguments themselves are not compared.
   `go/agent/worker/logical_time_test.go` dispatches the same history twice
   through `runWorkflow` and asserts identical clock values and identical
   scheduled commands whose arguments depend on the clock, the task-creation
-  fallback, and an update recorded between `TimerStarted` and `TimerFired`
-  observing the same value before and after the fire is recorded.
+  fallback, an update recorded between `TimerStarted` and `TimerFired`
+  observing the same value before and after the fire is recorded, and a live
+  update task accepted before the fire observing the value its completed
+  replay later observes.
 - Python: `python/test/agent/test_logical_time.py` dispatches the same
   history twice through the Agent and asserts identical `workflow.now()`
   values and commands, the task-creation fallback, and replay-model clock
