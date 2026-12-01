@@ -60,6 +60,10 @@ type ConnectionOptions struct {
 	// EnableRetries opts in to bounded retries of contract-eligible operations:
 	// annotated bounded reads, never signed, protocol or streaming requests.
 	EnableRetries bool
+	// HistoryLimits bounds each automatic walk of a task-event or
+	// workflow-history cursor chain, including workflow replay fetches.
+	// Zero fields use DefaultHistoryMaxEvents and DefaultHistoryMaxPages.
+	HistoryLimits HistoryLimits
 }
 
 // Connection is the HTTP transport layer. It is safe for concurrent use.
@@ -71,6 +75,7 @@ type Connection struct {
 	headers             map[string]string
 	insecureDevelopment bool
 	executor            *transport.Executor
+	historyLimits       HistoryLimits
 
 	// Agent (worker-side) auth state. Mutated by ensureAgentSession; reads
 	// must hold agentMu. Agent sessions must be delegated by a host agent and
@@ -113,6 +118,9 @@ func resolveAddress(explicit string) string {
 // NewConnection constructs a Connection after validating its base URL and
 // installing the shared redirect-safe HTTP policy.
 func NewConnection(opts ConnectionOptions) (*Connection, error) {
+	if err := opts.HistoryLimits.validate(); err != nil {
+		return nil, err
+	}
 	address := resolveAddress(opts.Address)
 	baseURL, err := transport.ParseBaseURL("agent", address, opts.InsecureDevelopment)
 	if err != nil {
@@ -158,6 +166,7 @@ func NewConnection(opts ConnectionOptions) (*Connection, error) {
 		authHeader:             authHeader,
 		headers:                headers,
 		insecureDevelopment:    opts.InsecureDevelopment,
+		historyLimits:          opts.HistoryLimits.resolved(),
 		agentID:                agentID,
 		agentName:              opts.AgentName,
 		agentHost:              opts.AgentHost,

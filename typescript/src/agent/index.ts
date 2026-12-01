@@ -8,7 +8,7 @@ export {
 export type { ActivityEventInput, ActivityInfo, ActivityOutputOptions, MilestoneOptions } from './activity.js';
 export { Client, ScheduleClient, TaskClient, WorkflowClient, WorkflowHandle, WorkflowUpdateHandle } from './client.js';
 export { Connection } from './connection.js';
-export type { ConnectionOptions, HistoryPageOptions, IdempotencyOptions } from './connection.js';
+export type { ConnectionOptions, HistoryLimits, HistoryPageOptions, IdempotencyOptions } from './connection.js';
 export {
   CONNECT_SANDBOX_SESSION_PATH_SESSION_ID,
   CONNECT_SANDBOX_SESSION_QUERY_TICKET,
@@ -203,6 +203,7 @@ export {
   AgentAPIError,
   ApplicationFailure,
   CancelledFailure,
+  HistoryLimitError,
   PostGripAgentError,
   SandboxOutputLimitError,
   TaskFailedError,

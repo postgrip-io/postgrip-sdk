@@ -50,6 +50,7 @@ Public surface re-exported from `@postgrip/sdk/agent`. Customer code should impo
 | `TaskFailedError`                                                          | Terminal task failure carrying a task ID and message. |
 | `SandboxOutputLimitError`                                                  | `SandboxClient.exec` output exceeded `maxOutputBytes` (default 64 MiB); the session was closed. Carries `maxOutputBytes`. |
 | `PostGripAgentError`                                                       | Base class for the structured workflow/activity failure types. |
+| `HistoryLimitError`                                                        | An automatic history walk exceeded the connection's history limits: `limit` (`events` or `pages`), `maximum`. |
 | `AgentAPIError`                                                            | Failed Agent HTTP exchange: `status`, `code`, `requestId`, `details`, untrusted `responseBody`; text excludes server content. |
 
 Constructors: `new ApplicationFailure(message, { type, nonRetryable, details })`. Check with `instanceof ApplicationFailure`.

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -82,6 +83,11 @@ func (w *Worker) runWorkflow(ctx context.Context, task *client.Task) (*client.Ta
 	// the duplicate-work bug we exist to prevent. Block the task with a
 	// clear reason so the runtime service redelivers and we can try again.
 	history, err := w.opts.Connection.GetWorkflowHistory(ctx, workflowID)
+	if limitErr := historyLimitFailure(err); limitErr != nil {
+		// History only grows, so redelivery cannot bring it back within the
+		// bound: fail the run instead of blocking it.
+		return &client.TaskResult{}, limitErr
+	}
 	var owners replay.Owners
 	if err == nil {
 		// A command owner that cannot be read is treated like a failed
@@ -252,6 +258,9 @@ func (w *Worker) replayWorkflowForInteraction(
 		return nil, failure.NewNonRetryable("workflow interaction does not match its source workflow id", "InvalidWorkflowInteraction")
 	}
 	history, err := w.opts.Connection.GetWorkflowHistory(ctx, executionID)
+	if limitErr := historyLimitFailure(err); limitErr != nil {
+		return nil, limitErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load workflow history for %s: %w", interactionTask.Type, err)
 	}
@@ -359,4 +368,20 @@ func (w *Worker) readCommandOwners(ctx context.Context, history []client.Workflo
 		owners[taskID] = owner
 	}
 	return owners, nil
+}
+
+// historyLimitFailure translates a history walk stopped by the connection's
+// HistoryLimits into the non-retryable WorkflowHistoryLimitExceeded failure,
+// and returns nil for any other error.
+func historyLimitFailure(err error) error {
+	var limitErr *client.HistoryLimitError
+	if !errors.As(err, &limitErr) {
+		return nil
+	}
+	return failure.NewNonRetryable(
+		fmt.Sprintf("workflow history exceeds the limit of %d %s; continue as new before reaching it or raise the connection's HistoryLimits", limitErr.Maximum, limitErr.Limit),
+		"WorkflowHistoryLimitExceeded",
+		limitErr.Limit,
+		limitErr.Maximum,
+	)
 }

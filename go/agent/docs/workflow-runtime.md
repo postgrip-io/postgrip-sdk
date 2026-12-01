@@ -12,7 +12,7 @@ The PostGrip workflow runtime is *durable*: a workflow body can run for hours or
 
 Every time the runtime service hands a workflow task to a worker, the worker:
 
-1. Fetches the **full durable history** of the workflow from the runtime service.
+1. Fetches the **full durable history** of the workflow from the runtime service. The fetch stays within the connection's [history limits](https://github.com/postgrip-io/postgrip-sdk/blob/main/docs/configuration.md#agent-history-pagination); a history past them fails the run with the non-retryable `WorkflowHistoryLimitExceeded` failure, so continue as new before reaching them.
 2. Builds an in-memory cursor (`internal/replay.Replay`) over that history.
 3. Constructs a fresh `workflow.Context` and **runs your workflow body from the top**, passing it that context.
 4. Each call from your body to `ctx.Sleep`, `ctx.ExecuteActivity`, `ctx.ExecuteChildWorkflow`, or `ctx.GetSignalChannel().Receive()` consults the replay cursor before doing anything new.

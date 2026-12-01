@@ -13,7 +13,7 @@ from typing import Any, Awaitable, Callable, Iterable
 from . import activity, workflow
 from ._replay import DeterminismError, WorkflowReplay, ownership_candidates
 from .client import Client, Connection
-from .errors import ApplicationFailure, CancelledFailure, is_terminal_task_mutation
+from .errors import ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
 
 WORKFLOW_RUNTIME_TASK_TYPES = ["workflow:", "activity:", "query:", "update:"]
 
@@ -148,7 +148,7 @@ class Agent:
                 raise ApplicationFailure.non_retryable_failure(f"workflow {workflow_type} is not registered", "WorkflowNotRegistered", workflow_type)
             workflow_id = payload.get("workflowId") or task["id"]
             workflow_run_id = payload.get("runId") or workflow_id
-            history = await asyncio.to_thread(self.connection.get_workflow_history, workflow_run_id)
+            history = await self._workflow_history(workflow_run_id)
             replay = WorkflowReplay(history, await self._read_command_owners(history), started_at=task.get("created_at"))
             handlers = WorkflowHandlers(replay)
             await self._emit(task["id"], "started", "workflow", f"started workflow {workflow_type}", {"workflowType": workflow_type})
@@ -214,7 +214,7 @@ class Agent:
                 raise ApplicationFailure.non_retryable_failure(f"workflow {workflow_type} is not registered", "WorkflowNotRegistered", workflow_type)
             source_workflow = await asyncio.to_thread(self.connection.get_workflow, payload.get("workflowRunId") or payload["workflowId"])
             source_task = await asyncio.to_thread(self.connection.get_task, source_workflow["task_id"])
-            history = await asyncio.to_thread(self.connection.get_workflow_history, payload.get("workflowRunId") or payload["workflowId"])
+            history = await self._workflow_history(payload.get("workflowRunId") or payload["workflowId"])
             replay = WorkflowReplay(history, await self._read_command_owners(history), started_at=source_task.get("created_at"))
             handlers = WorkflowHandlers(replay)
             await self._emit(task["id"], "started", kind, f"started {kind} {name}", {"workflowType": workflow_type})
@@ -584,6 +584,24 @@ class Agent:
                     raise
         finally:
             state.pending -= 1
+
+    async def _workflow_history(self, workflow_run_id: str) -> list[dict[str, Any]]:
+        """Read a run's history for replay.
+
+        A history past the connection's ``history_limits`` only grows, so
+        redelivery cannot succeed: it becomes the non-retryable
+        ``WorkflowHistoryLimitExceeded`` failure.
+        """
+        try:
+            return await asyncio.to_thread(self.connection.get_workflow_history, workflow_run_id)
+        except HistoryLimitError as exc:
+            raise ApplicationFailure.non_retryable_failure(
+                f"workflow history exceeds the limit of {exc.maximum} {exc.limit}; "
+                "continue as new before reaching it or raise the connection's history_limits",
+                "WorkflowHistoryLimitExceeded",
+                exc.limit,
+                exc.maximum,
+            ) from exc
 
     async def _read_command_owners(self, history: list[dict[str, Any]]) -> dict[str, str]:
         """Read, once per replay, which task issued each command that could belong to an update.

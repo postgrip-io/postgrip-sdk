@@ -5,6 +5,7 @@ import { Connection } from './connection.js';
 import {
   ApplicationFailure,
   CancelledFailure,
+  HistoryLimitError,
   ignoreTerminalTaskMutation,
   isTerminalTaskMutation,
 } from './errors.js';
@@ -214,7 +215,7 @@ export class Agent {
       validateWorkflowSandbox(workflow);
       const workflowId = task.payload?.workflowId ?? task.id;
       const workflowRunId = task.payload?.runId ?? workflowId;
-      const history = await this.connection.getWorkflowHistory(workflowRunId);
+      const history = await this.workflowHistory(workflowRunId);
       const workflowReplay = new WorkflowReplay(history, await this.readCommandOwners(history));
       replay = workflowReplay;
       const handlers = new WorkflowHandlers(workflowReplay);
@@ -332,7 +333,7 @@ export class Agent {
       validateWorkflowSandbox(workflow);
       const sourceWorkflow = await this.connection.getWorkflow(payload.workflowRunId ?? payload.workflowId);
       const sourceTask = await this.connection.getTask<WorkflowPayload>(sourceWorkflow.task_id);
-      const history = await this.connection.getWorkflowHistory(payload.workflowRunId ?? payload.workflowId);
+      const history = await this.workflowHistory(payload.workflowRunId ?? payload.workflowId);
       const replay = new WorkflowReplay(history, await this.readCommandOwners(history));
       const handlers = new WorkflowHandlers(replay);
       await this.emit(task.id, 'started', kind, `started ${kind} ${name}`, { workflowType: payload.workflowType });
@@ -667,6 +668,25 @@ export class Agent {
    * issued concurrently (for example with Promise.all) are then recorded in call
    * order, which is the order replay consumes them.
    */
+  /**
+   * Reads a run's history for replay. A history past the connection's
+   * `historyLimits` only grows, so redelivery cannot succeed: it becomes the
+   * non-retryable `WorkflowHistoryLimitExceeded` failure.
+   */
+  private async workflowHistory(workflowRunId: string): Promise<WorkflowHistoryEvent[]> {
+    try {
+      return await this.connection.getWorkflowHistory(workflowRunId);
+    } catch (error) {
+      if (!(error instanceof HistoryLimitError)) throw error;
+      throw ApplicationFailure.nonRetryable(
+        `workflow history exceeds the limit of ${error.maximum} ${error.limit}; continue as new before reaching it or raise the connection's historyLimits`,
+        'WorkflowHistoryLimitExceeded',
+        error.limit,
+        error.maximum,
+      );
+    }
+  }
+
   /**
    * Reads, once per replay, which task issued each command event that could
    * belong to an update. A command task's payload names its scheduling task

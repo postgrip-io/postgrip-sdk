@@ -424,6 +424,15 @@ CreateSandboxSessionResponse: TypeAlias = _openapi.OpenAPICreateSandboxSessionRe
 # are static shapes for ``typing.Unpack``; the methods do not validate them.
 
 
+class HistoryLimits(TypedDict, total=False):
+    """Bounds one automatic walk of a task-event or workflow-history cursor
+    chain, including the workflow runtime's replay fetch. Omitted keys default
+    to 100,000 events and 1,000 pages; a single page request is not limited."""
+
+    max_events: int
+    max_pages: int
+
+
 class ConnectionOptions(TypedDict, total=False):
     """Keyword options ``Connection.connect`` and ``Client.connect`` forward to
     the ``Connection`` constructor."""
@@ -443,6 +452,7 @@ class ConnectionOptions(TypedDict, total=False):
     agent_access_expires_at: str | _datetime | None
     agent_signing_private_key: str | None
     enable_retries: bool
+    history_limits: HistoryLimits | None
 
 
 class ListTasksOptions(TypedDict, total=False):

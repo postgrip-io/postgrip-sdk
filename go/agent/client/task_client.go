@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -148,7 +149,8 @@ func (t *TaskClient) Result(ctx context.Context, taskID string, target any) erro
 
 // WatchEvents polls the events endpoint and pushes new events onto the
 // returned channel until the context is cancelled or the task reaches a
-// terminal state. The channel is closed on shutdown.
+// terminal state. The channel is closed on shutdown, and also when the event
+// log exceeds the connection's HistoryLimits.
 func (t *TaskClient) WatchEvents(ctx context.Context, taskID string) (<-chan TaskEvent, error) {
 	out := make(chan TaskEvent, 32)
 	go func() {
@@ -156,6 +158,10 @@ func (t *TaskClient) WatchEvents(ctx context.Context, taskID string) (<-chan Tas
 		seen := 0
 		for {
 			events, err := t.conn.GetTaskEvents(ctx, taskID)
+			if errors.Is(err, ErrHistoryLimitExceeded) {
+				// The event log only grows; polling again cannot succeed.
+				return
+			}
 			if err == nil {
 				for i := seen; i < len(events); i++ {
 					select {

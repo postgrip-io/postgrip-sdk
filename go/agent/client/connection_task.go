@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -88,7 +87,7 @@ func (c *Connection) GetTaskEventsPage(ctx context.Context, taskID string, opts 
 // GetTaskEvents returns the full event log for a task by following stable,
 // individually bounded response pages.
 func (c *Connection) GetTaskEvents(ctx context.Context, taskID string) ([]TaskEvent, error) {
-	return collectHistoryPages(ctx, func(ctx context.Context, opts HistoryPageOptions) ([]TaskEvent, *string, error) {
+	return collectHistoryPages(ctx, c.historyLimits, func(ctx context.Context, opts HistoryPageOptions) ([]TaskEvent, *string, error) {
 		page, err := c.GetTaskEventsPage(ctx, taskID, opts)
 		return page.Items, page.NextCursor, err
 	})
@@ -97,56 +96,11 @@ func (c *Connection) GetTaskEvents(ctx context.Context, taskID string) ([]TaskEv
 // WalkTaskEvents visits the task event log incrementally without assembling
 // the complete history in SDK memory.
 func (c *Connection) WalkTaskEvents(ctx context.Context, taskID string, visit func(TaskEvent) error) error {
-	return walkHistoryPages(ctx, func(ctx context.Context, opts HistoryPageOptions) ([]TaskEvent, *string, error) {
+	return walkHistoryPages(ctx, c.historyLimits, func(ctx context.Context, opts HistoryPageOptions) ([]TaskEvent, *string, error) {
 		page, err := c.GetTaskEventsPage(ctx, taskID, opts)
 		return page.Items, page.NextCursor, err
 	}, visit)
 }
-
-func collectHistoryPages[T any](
-	ctx context.Context,
-	fetch func(context.Context, HistoryPageOptions) ([]T, *string, error),
-) ([]T, error) {
-	items := make([]T, 0)
-	err := walkHistoryPages(ctx, fetch, func(item T) error {
-		items = append(items, item)
-		return nil
-	})
-	return items, err
-}
-
-func walkHistoryPages[T any](
-	ctx context.Context,
-	fetch func(context.Context, HistoryPageOptions) ([]T, *string, error),
-	visit func(T) error,
-) error {
-	cursor := ""
-	seen := make(map[string]struct{})
-	for {
-		items, next, err := fetch(ctx, HistoryPageOptions{Cursor: cursor, Limit: historyPageMaximumLimit})
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if err := visit(item); err != nil {
-				return err
-			}
-		}
-		if next == nil {
-			return nil
-		}
-		cursor = strings.TrimSpace(*next)
-		if cursor == "" {
-			return errors.New("postgrip-agent: history page returned an empty next cursor")
-		}
-		if _, exists := seen[cursor]; exists {
-			return fmt.Errorf("postgrip-agent: history page repeated its next cursor")
-		}
-		seen[cursor] = struct{}{}
-	}
-}
-
-const historyPageMaximumLimit int64 = 500
 
 // PollTask leases the next task for the given namespace+queue for this
 // agent. Returns nil task when the queue is empty (HTTP 204 / empty body
