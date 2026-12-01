@@ -20,6 +20,19 @@ SANDBOX_EXEC_CLOSE_STATUS_MAX = SANDBOX_EXEC_CLOSE_STATUS_BASE + 255
 #: Server cap on a workspace archive upload; larger uploads are rejected 413.
 SANDBOX_WORKSPACE_MAX_UPLOAD_BYTES = 512 << 20
 
+#: Default bound on the output ``SandboxClient.exec`` collects in memory.
+#: Output past it raises ``SandboxOutputLimitError`` and closes the session.
+SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES = 64 << 20
+
+
+def sandbox_exec_max_output_bytes(max_output_bytes: int | None) -> int:
+    """Validate an exec output bound, applying the default when it is ``None``."""
+    if max_output_bytes is None:
+        return SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES
+    if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or max_output_bytes < 0:
+        raise ValueError("postgrip-agent: sandbox exec max_output_bytes must be a non-negative integer")
+    return max_output_bytes
+
 
 def sandbox_exec_exit_code(close_status: int) -> int | None:
     """Decode a process exit code from a WebSocket close status.

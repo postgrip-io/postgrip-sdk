@@ -19,6 +19,14 @@
   timeout is armed in bounded steps. A one-second lease now renews every
   500 ms instead of 333 ms, matching Go and Python.
 
+- `SandboxClient.exec` bounds the output it collects. Its new
+  `maxOutputBytes` option defaults to `SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES`
+  (64 MiB). More output closes the session and rejects with
+  `SandboxOutputLimitError`, which carries the bound; the partial output and
+  exit status are discarded. Use `openSession` to stream larger output. The
+  default Node relay WebSocket also refuses a message larger than
+  `SANDBOX_RELAY_MAX_FRAME_BYTES`, ending the session without an exit status.
+
 - Service contract bundle `818e166a…`: the generated `ServiceTarget` type
   gains optional `volumeName` and `imageRef`, which a worker-managed
   database's create set: the volume name, and for PostgreSQL the image. Both

@@ -204,6 +204,7 @@ export {
   ApplicationFailure,
   CancelledFailure,
   PostGripAgentError,
+  SandboxOutputLimitError,
   TaskFailedError,
   TimeoutFailure,
 } from './errors.js';
@@ -317,6 +318,7 @@ export {
   SANDBOX_RELAY_MAX_FRAME_BYTES,
   SANDBOX_EXEC_CLOSE_STATUS_BASE,
   SANDBOX_EXEC_CLOSE_STATUS_MAX,
+  SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
 } from './sandbox.js';
 export type {
   SandboxExecOptions,

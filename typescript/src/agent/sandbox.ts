@@ -2,11 +2,14 @@ import type { Connection } from './connection.js';
 import {
   SANDBOX_EXEC_CLOSE_STATUS_BASE,
   SANDBOX_EXEC_CLOSE_STATUS_MAX,
+  SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
   SANDBOX_RELAY_MAX_FRAME_BYTES,
   sandboxExecExitCode,
+  sandboxExecMaxOutputBytes,
   sandboxInputBytes,
   sandboxRelayUrl,
 } from './_sandbox_relay.js';
+import { SandboxOutputLimitError } from './errors.js';
 import {
   openSandboxSession,
   resolveSandboxWebSocketFactory,
@@ -27,6 +30,7 @@ import type {
 export {
   SANDBOX_EXEC_CLOSE_STATUS_BASE,
   SANDBOX_EXEC_CLOSE_STATUS_MAX,
+  SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
   SANDBOX_RELAY_MAX_FRAME_BYTES,
   sandboxExecExitCode,
   sandboxRelayUrl,
@@ -45,6 +49,13 @@ export interface SandboxWaitOptions {
 export interface SandboxExecOptions extends Omit<SandboxSessionOptions, 'command'> {
   /** Bytes delivered to stdin before the SDK signals EOF. Defaults to empty. */
   stdin?: Uint8Array | string;
+  /**
+   * Most output bytes collected in memory, defaulting to
+   * `SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES` (64 MiB). More output rejects with
+   * `SandboxOutputLimitError` and closes the session. Use `openSession` to
+   * stream output of unbounded size.
+   */
+  maxOutputBytes?: number;
 }
 
 /**
@@ -226,35 +237,59 @@ export class SandboxClient {
    * Runs a command in the sandbox and resolves with its exit code and output.
    *
    * `output` carries stdout and stderr interleaved — the relay is one stream.
+   * At most `maxOutputBytes` are collected: more output closes the session and
+   * rejects with `SandboxOutputLimitError`, discarding the partial output and
+   * the exit status.
    */
   async exec(
     sandboxId: string,
     command: string[],
     options: SandboxExecOptions = {},
   ): Promise<{ exitCode: number | undefined; output: Uint8Array }> {
-    const { stdin, ...sessionOptions } = options;
+    const { stdin, maxOutputBytes, ...sessionOptions } = options;
     // Validate deterministic local failures before createSession starts a
     // remote command and consumes its single-use relay ticket.
     const stdinBytes = stdin === undefined ? undefined : sandboxInputBytes(stdin);
+    const outputLimit = sandboxExecMaxOutputBytes(maxOutputBytes);
     const session = await this.openSession(sandboxId, 'exec', { ...sessionOptions, command });
-    const chunks: Uint8Array[] = [];
-    session.onData((chunk) => chunks.push(chunk));
+    let chunks: Uint8Array[] = [];
+    let total = 0;
+    let stopped = false;
+    let rejectLimit: (error: SandboxOutputLimitError) => void = () => {};
+    const limitReached = new Promise<never>((_, reject) => {
+      rejectLimit = reject;
+    });
+    // Observed by the race below; this only keeps a limit reached after an
+    // earlier failure from surfacing as an unhandled rejection.
+    limitReached.catch(() => undefined);
+    session.onData((chunk) => {
+      if (stopped) return;
+      if (chunk.byteLength > outputLimit - total) {
+        // Stop collecting, release what was held and abandon the session: a
+        // command producing unbounded output would otherwise grow this buffer
+        // until the process ran out of memory.
+        stopped = true;
+        chunks = [];
+        total = 0;
+        closeQuietly(session);
+        rejectLimit(new SandboxOutputLimitError(outputLimit));
+        return;
+      }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    });
     try {
       if (stdinBytes !== undefined) session.send(stdinBytes);
       session.closeInput();
     } catch (error) {
       // A socket can fail after the remote exec has started. The caller has no
       // session handle from this convenience method, so tear it down here.
-      try {
-        session.close();
-      } catch {
-        // Preserve the stdin setup failure; close is best-effort cleanup.
-      }
+      stopped = true;
+      chunks = [];
+      closeQuietly(session);
       throw error;
     }
-    const exitCode = await session.exitCode();
-    let total = 0;
-    for (const c of chunks) total += c.byteLength;
+    const exitCode = await Promise.race([session.exitCode(), limitReached]);
     const output = new Uint8Array(total);
     let offset = 0;
     for (const c of chunks) {
@@ -262,6 +297,14 @@ export class SandboxClient {
       offset += c.byteLength;
     }
     return { exitCode, output };
+  }
+}
+
+function closeQuietly(session: SandboxSession): void {
+  try {
+    session.close();
+  } catch {
+    // Preserve the original failure; close is best-effort cleanup.
   }
 }
 

@@ -16,11 +16,13 @@ from .._internal.http import has_authorization_header
 from ._sandbox_models import (  # noqa: F401 - re-exported public names
     SANDBOX_EXEC_CLOSE_STATUS_BASE,
     SANDBOX_EXEC_CLOSE_STATUS_MAX,
+    SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
     SANDBOX_WORKSPACE_MAX_UPLOAD_BYTES,
     _require_sandbox_id,
     _require_workspace_id,
     _sandbox_failed,
     sandbox_exec_exit_code,
+    sandbox_exec_max_output_bytes,
     sandbox_is_ready,
     sandbox_relay_url,
 )
@@ -30,6 +32,7 @@ from ._sandbox_transport import (  # noqa: F401 - re-exported public names
     _same_origin_websocket_connection_factory,
     upload_archive,
 )
+from .errors import SandboxOutputLimitError
 from .openapi import (
     OperationId,
     UPLOAD_WORKSPACE_HEADER_X_POST_GRIP_REPOSITORY,
@@ -275,6 +278,7 @@ class SandboxClient:
         *,
         stdin: bytes | None = None,
         relay_base_url: str | None = None,
+        max_output_bytes: int | None = None,
     ) -> tuple[int | None, bytes]:
         """Run a command and return ``(exit_code, output)``.
 
@@ -287,7 +291,16 @@ class SandboxClient:
         signals end-of-stdin while leaving output open. Commands that read to
         EOF, such as ``cat``, ``sort``, and archive imports, can therefore
         finish normally and still report their exit status.
+
+        At most ``max_output_bytes`` are collected, defaulting to
+        ``SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES`` (64 MiB). More output closes
+        the session and raises :class:`SandboxOutputLimitError`, discarding the
+        partial output and the exit status. Use :meth:`open_session` to stream
+        output of unbounded size.
         """
+        # Validate before creating the session: a bad bound must not start a
+        # remote command or consume its single-use relay ticket.
+        limit = sandbox_exec_max_output_bytes(max_output_bytes)
         session = self.open_session(
             sandbox_id, kind="exec", command=command, relay_base_url=relay_base_url
         )
@@ -295,5 +308,13 @@ class SandboxClient:
             if stdin:
                 session.send(stdin)
             session.close_input()
-            chunks = list(session.read_all())
-            return session.exit_code, b"".join(chunks)
+            output = bytearray()
+            for chunk in session.read_all():
+                if len(chunk) > limit - len(output):
+                    # Release what was held before raising; leaving the with
+                    # block closes the session. A command producing unbounded
+                    # output would otherwise grow this buffer without limit.
+                    output.clear()
+                    raise SandboxOutputLimitError(limit)
+                output += chunk
+            return session.exit_code, bytes(output)
