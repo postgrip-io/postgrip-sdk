@@ -6,7 +6,7 @@ import contextvars
 import inspect
 import textwrap
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Generic, TypeVar, overload
 
@@ -52,7 +52,6 @@ class _WorkflowRuntime:
     cancellation_requested: Callable[[], bool]
     set_handler: Callable[[str, str, Callable[..., Any]], None]
     emit: Callable[[dict[str, Any]], Awaitable[None]]
-    scopes: list[CancellationScopeType] = field(default_factory=list)
 
 
 class ContinueAsNewCommand(Exception):
@@ -64,7 +63,12 @@ class ContinueAsNewCommand(Exception):
 
 
 _workflow_runtime: contextvars.ContextVar[_WorkflowRuntime | None] = contextvars.ContextVar("postgrip_workflow_runtime", default=None)
-_fallback_scopes: contextvars.ContextVar[list[CancellationScopeType]] = contextvars.ContextVar("postgrip_workflow_scope_stack", default=[])
+# Each asyncio task copies the context it was created in, so a gathered sibling
+# never observes another branch's scope and a scope exit restores only its own
+# branch; tasks started inside a scope inherit it.
+_cancellation_scope: contextvars.ContextVar[CancellationScopeType] = contextvars.ContextVar(
+    "postgrip_workflow_cancellation_scope", default="cancellable",
+)
 
 
 @overload
@@ -262,27 +266,28 @@ unsafe = _Unsafe()
 
 
 async def run_in_workflow_runtime(runtime: _WorkflowRuntime, fn: Callable[[], R | Awaitable[R]]) -> R:
-    runtime.scopes = []
     runtime_token = _workflow_runtime.set(runtime)
+    # A workflow, query or update replay starts in the default scope.
+    scope_token = _cancellation_scope.set("cancellable")
     try:
         value = fn()
         if inspect.isawaitable(value):
             return await value
         return value
     finally:
+        _cancellation_scope.reset(scope_token)
         _workflow_runtime.reset(runtime_token)
 
 
 async def _run_in_scope(scope: CancellationScopeType, fn: Callable[[], R | Awaitable[R]]) -> R:
-    scopes = _current_scopes()
-    scopes.append(scope)
+    token = _cancellation_scope.set(scope)
     try:
         value = fn()
         if inspect.isawaitable(value):
             return await value
         return value
     finally:
-        scopes.pop()
+        _cancellation_scope.reset(token)
 
 
 def _current_runtime() -> _WorkflowRuntime:
@@ -292,16 +297,8 @@ def _current_runtime() -> _WorkflowRuntime:
     return runtime
 
 
-def _current_scopes() -> list[CancellationScopeType]:
-    runtime = _workflow_runtime.get()
-    if runtime is not None:
-        return runtime.scopes
-    return _fallback_scopes.get()
-
-
 def _current_scope() -> CancellationScopeType:
-    scopes = _current_scopes()
-    return scopes[-1] if scopes else "cancellable"
+    return _cancellation_scope.get()
 
 
 def _duration_ms(value: float | int | timedelta) -> int:

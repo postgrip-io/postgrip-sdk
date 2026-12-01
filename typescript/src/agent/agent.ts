@@ -226,7 +226,6 @@ export class Agent {
           workflowRunId,
           taskQueue: task.queue,
           workflowType,
-          cancellationScopes: [],
           executeActivity: (name, args, options) => this.executeActivityCommand(task, workflowReplay, name, args, options),
           executeChild: (name, args, options) => this.executeChildWorkflowCommand(task, workflowReplay, name, args, options),
           continueAsNew: (name, args, options) => {
@@ -343,7 +342,6 @@ export class Agent {
           workflowRunId: payload.workflowRunId ?? sourceWorkflow.run_id ?? payload.workflowId,
           taskQueue: sourceWorkflow.queue,
           workflowType: payload.workflowType,
-          cancellationScopes: [],
           continueAsNew: () => {
             throw new WorkflowQueryReady('workflow continued as new');
           },
