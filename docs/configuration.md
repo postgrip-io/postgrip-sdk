@@ -164,3 +164,18 @@ incremental forms instead:
 Every individual Agent response is bounded. Choosing a full-history
 convenience method can still grow the caller's aggregate collection; the
 iterator/walker APIs keep application memory under caller control.
+
+Every automatic walk, both the convenience and incremental forms and the
+workflow runtime's replay fetch, is also bounded by the Agent connection's
+history limits: at most 100,000 events and 1,000 pages by default. Set them
+with Go `ConnectionOptions.HistoryLimits{MaxEvents, MaxPages}` (zero uses the
+default), TypeScript `historyLimits: { maxEvents, maxPages }`, or Python
+`history_limits={"max_events": ..., "max_pages": ...}`; values must be
+positive. A walk never requests a page past `maxPages` and returns no item past
+`maxEvents`; instead it raises `HistoryLimitError` (Go `*HistoryLimitError`,
+matching `ErrHistoryLimitExceeded`), whose `limit` is `events` or `pages` and
+whose `maximum` is the bound. An empty or repeated next cursor still fails the
+walk. Single-page methods are not limited. The managed workflow runtime turns
+the error into the non-retryable `WorkflowHistoryLimitExceeded` failure,
+because a run's history only grows; continue as new before reaching the limit.
+Go's `WatchEvents` closes its channel on the error.

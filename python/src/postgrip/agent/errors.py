@@ -5,6 +5,7 @@ from http import HTTPStatus
 import json
 
 from .._internal.transport import APIErrorFields, PostGripAPIError
+from ._history import HistoryLimitError
 
 
 class PostGripAgentError(Exception):

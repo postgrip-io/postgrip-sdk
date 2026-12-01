@@ -44,6 +44,7 @@ from .types import (
     CreateScheduleRequest,
     EnqueueTaskRequest,
     HealthResponse,
+    HistoryLimits,
     ListSchedulesOptions,
     ListTasksOptions,
     ListWorkflowsOptions,
@@ -145,12 +146,15 @@ class Connection:
         agent_access_expires_at: str | datetime | None = None,
         agent_signing_private_key: str | None = None,
         enable_retries: bool = False,
+        history_limits: HistoryLimits | None = None,
     ):
         address = validate_base_url("Agent", _resolve_address(address), insecure_development=insecure_development)
         self.address = address.rstrip("/")
         self.insecure_development = insecure_development
         self.timeout = timeout
         self.headers = dict(headers or {})
+        # Bounds each automatic history walk, including workflow replay fetches.
+        self._history_limits = _history.resolve_limits(history_limits)
         # Management token, sent on every management-lane request. Required for
         # the sandbox APIs, which reject agent tokens. Its server-owned syntax
         # is intentionally opaque to the SDK.
@@ -415,7 +419,7 @@ class Connection:
         return self.openapi.list_task_events(task_id, cursor=cursor, limit=limit)
 
     def iter_task_events(self, task_id: str) -> Iterator[TaskEvent]:
-        return _history.iter_task_events(self, task_id)
+        return _history.iter_task_events(self, task_id, self._history_limits)
 
     def get_task_events(self, task_id: str) -> list[TaskEvent]:
         return list(self.iter_task_events(task_id))
@@ -490,7 +494,7 @@ class Connection:
         )
 
     def iter_workflow_history(self, workflow_id_or_run_id: str) -> Iterator[WorkflowHistoryEvent]:
-        return _history.iter_workflow_history(self, workflow_id_or_run_id)
+        return _history.iter_workflow_history(self, workflow_id_or_run_id, self._history_limits)
 
     def get_workflow_history(self, workflow_id_or_run_id: str) -> list[WorkflowHistoryEvent]:
         return list(self.iter_workflow_history(workflow_id_or_run_id))

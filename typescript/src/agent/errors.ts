@@ -1,6 +1,8 @@
 import { httpStatusText } from '../internal/http.js';
 import { PostGripAPIError, type APIErrorFields } from '../internal/transport.js';
 
+export { HistoryLimitError } from './_history.js';
+
 export class PostGripAgentError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

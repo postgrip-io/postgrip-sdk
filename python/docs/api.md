@@ -58,6 +58,7 @@ linked below is the complete inventory.
 | `TaskFailedError`                                                          | Terminal task failure carrying a task ID and message. |
 | `SandboxOutputLimitError`                                                  | `SandboxClient.exec` output exceeded `max_output_bytes` (default 64 MiB); the session was closed. Carries `max_output_bytes`. |
 | `PostGripAgentError`                                                       | Base class for the structured workflow/activity failure types. |
+| `HistoryLimitError`                                                        | An automatic history walk exceeded the connection's history limits: `limit` (`events` or `pages`), `maximum`. |
 | `AgentAPIError`                                                            | Failed Agent HTTP exchange (also a `RuntimeError`): `status`, `code`, `request_id`, `details`, untrusted `response_body`; text excludes server content. |
 
 Constructors / predicates: `ApplicationFailure(message, type=, non_retryable=, details=)`; check with `isinstance(err, ApplicationFailure)`.

@@ -55,9 +55,15 @@ import { readBoundedResponseBody } from '../internal/http.js';
 import { apiErrorFields, configuredTimeoutMs, Executor, type SignableRequest } from '../internal/transport.js';
 import { AgentAPIError } from './errors.js';
 import { sendWorkspaceArchive } from './_archive_upload.js';
-import { iterateHistoryPages, historyPageQuery, type HistoryPageOptions } from './_history.js';
+import {
+  iterateHistoryPages,
+  historyPageQuery,
+  resolveHistoryLimits,
+  type HistoryLimits,
+  type HistoryPageOptions,
+} from './_history.js';
 
-export type { HistoryPageOptions };
+export type { HistoryLimits, HistoryPageOptions };
 
 /**
  * An optional `Idempotency-Key` for a task send (enqueueTask), a signal
@@ -95,6 +101,12 @@ export interface ConnectionOptions {
    * longer. An earlier `signal` abort still wins.
    */
   timeoutMs?: number;
+  /**
+   * Bounds each automatic walk of a task-event or workflow-history cursor
+   * chain, including workflow replay fetches. A walk that would exceed it
+   * throws `HistoryLimitError`. Defaults to 100,000 events and 1,000 pages.
+   */
+  historyLimits?: HistoryLimits;
 }
 
 export interface AgentAuthOptions {
@@ -155,6 +167,7 @@ export class Connection {
   private readonly headers: HeadersInit | undefined;
   private readonly authToken: string | undefined;
   private readonly executor: Executor;
+  private readonly historyLimits: Required<HistoryLimits>;
   private agentAuth: AgentAuthOptions = {};
   private agentSessionRefresh: Promise<void> | undefined;
   // Ed25519 keypair injected by the host agent for managed workflow runtimes.
@@ -168,6 +181,7 @@ export class Connection {
     this.fetchImpl = options.fetch ?? fetch;
     this.headers = options.headers;
     this.authToken = options.authToken?.trim() || undefined;
+    this.historyLimits = resolveHistoryLimits(options.historyLimits);
     this.executor = new Executor({
       plane: 'Agent',
       baseUrl: new URL(this.baseUrl),
@@ -311,7 +325,7 @@ export class Connection {
 
   /** Follows every task-event page; aborting `signal` throws its reason before the next page or event. */
   async *iterateTaskEvents(taskId: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<TaskEvent, void, void> {
-    yield* iterateHistoryPages((page) => this.getTaskEventsPage(taskId, page), options.signal);
+    yield* iterateHistoryPages((page) => this.getTaskEventsPage(taskId, page), this.historyLimits, options.signal);
   }
 
   async getTaskEvents(taskId: string, options: { signal?: AbortSignal } = {}): Promise<TaskEvent[]> {
@@ -447,7 +461,7 @@ export class Connection {
   }
 
   async *iterateWorkflowHistory(workflowId: string): AsyncGenerator<WorkflowHistoryEvent, void, void> {
-    yield* iterateHistoryPages((options) => this.getWorkflowHistoryPage(workflowId, options));
+    yield* iterateHistoryPages((options) => this.getWorkflowHistoryPage(workflowId, options), this.historyLimits);
   }
 
   async getWorkflowHistory(workflowId: string): Promise<WorkflowHistoryEvent[]> {

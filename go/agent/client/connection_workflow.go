@@ -72,7 +72,7 @@ func (c *Connection) GetWorkflowHistoryPage(ctx context.Context, workflowID stri
 // GetWorkflowHistory returns the ordered durable history for a workflow by
 // following stable, individually bounded response pages.
 func (c *Connection) GetWorkflowHistory(ctx context.Context, workflowID string) ([]WorkflowHistoryEvent, error) {
-	return collectHistoryPages(ctx, func(ctx context.Context, opts HistoryPageOptions) ([]WorkflowHistoryEvent, *string, error) {
+	return collectHistoryPages(ctx, c.historyLimits, func(ctx context.Context, opts HistoryPageOptions) ([]WorkflowHistoryEvent, *string, error) {
 		page, err := c.GetWorkflowHistoryPage(ctx, workflowID, opts)
 		return page.Items, page.NextCursor, err
 	})
@@ -81,7 +81,7 @@ func (c *Connection) GetWorkflowHistory(ctx context.Context, workflowID string) 
 // WalkWorkflowHistory visits workflow history incrementally without
 // assembling the complete history in SDK memory.
 func (c *Connection) WalkWorkflowHistory(ctx context.Context, workflowID string, visit func(WorkflowHistoryEvent) error) error {
-	return walkHistoryPages(ctx, func(ctx context.Context, opts HistoryPageOptions) ([]WorkflowHistoryEvent, *string, error) {
+	return walkHistoryPages(ctx, c.historyLimits, func(ctx context.Context, opts HistoryPageOptions) ([]WorkflowHistoryEvent, *string, error) {
 		page, err := c.GetWorkflowHistoryPage(ctx, workflowID, opts)
 		return page.Items, page.NextCursor, err
 	}, visit)
