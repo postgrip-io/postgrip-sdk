@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/postgrip-io/postgrip-agent-sdks/go/protocol"
 )
@@ -21,6 +22,7 @@ import (
 // Exported so SDK-side integration tests can construct realistic histories
 // without copy-pasting the wire strings.
 const (
+	EventWorkflowExecutionStarted    = "WorkflowExecutionStarted"
 	EventActivityTaskScheduled       = "ActivityTaskScheduled"
 	EventActivityTaskRetryScheduled  = "ActivityTaskRetryScheduled"
 	EventActivityTaskCanceled        = "ActivityTaskCanceled"
@@ -75,7 +77,14 @@ type Replay struct {
 	updateCursor int
 
 	cancellationRequested bool
+	cancellationIndex     int
 	determinismErr        *DeterminismError
+
+	// clock is the workflow's logical time. It starts at the workflow start
+	// event and moves forward only to the times of history events the replay
+	// consumes, so every replay of the same history observes the same values.
+	clock        time.Time
+	clockStarted bool
 }
 
 type indexedEvent struct {
@@ -165,7 +174,15 @@ func New(history []protocol.WorkflowHistoryEvent, owners Owners) *Replay {
 				r.updates = append(r.updates, update)
 			}
 		case EventWorkflowCancellationRequest:
+			if !r.cancellationRequested {
+				r.cancellationIndex = i
+			}
 			r.cancellationRequested = true
+		case EventWorkflowExecutionStarted:
+			if !r.clockStarted {
+				r.clock = logicalTime(ev.CreatedAt)
+				r.clockStarted = true
+			}
 		}
 	}
 	// A legacy entry has no accepted event. It is positioned at its earliest
@@ -255,6 +272,46 @@ func (r *Replay) HandlerActive() bool {
 	return r != nil && r.owner != ""
 }
 
+// StartClockAt starts the logical clock at fallback, the source workflow
+// task's creation time, when history has no WorkflowExecutionStarted event.
+func (r *Replay) StartClockAt(fallback time.Time) {
+	if r == nil || r.clockStarted {
+		return
+	}
+	r.clock = logicalTime(fallback)
+	r.clockStarted = true
+}
+
+// Now returns the workflow's logical time in UTC, truncated to whole
+// milliseconds. Wall time, live task state and history events the replay has
+// not consumed never change it.
+func (r *Replay) Now() time.Time {
+	if r == nil {
+		return time.Time{}
+	}
+	return r.clock
+}
+
+// advanceClock moves the clock forward to the time of the history event at
+// index. It never moves backwards.
+func (r *Replay) advanceClock(index int) {
+	if index < 0 || index >= len(r.history) {
+		return
+	}
+	if t := logicalTime(r.history[index].CreatedAt); t.After(r.clock) {
+		r.clock = t
+	}
+}
+
+// logicalTime is the millisecond-precision UTC instant every SDK exposes for
+// the same history event.
+func logicalTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Time{}
+	}
+	return t.UTC().Truncate(time.Millisecond)
+}
+
 func (r *Replay) current() *cursor {
 	if r.owner == "" {
 		return &r.body
@@ -317,6 +374,7 @@ func (r *Replay) NextActivity(name string) (*protocol.WorkflowHistoryEvent, erro
 	}
 	c.activities++
 	c.next++
+	r.advanceClock(ev.index)
 	return &ev.event, nil
 }
 
@@ -337,6 +395,7 @@ func (r *Replay) NextTimer(durationMs int64) (*protocol.WorkflowHistoryEvent, er
 	}
 	c.timers++
 	c.next++
+	r.advanceClock(ev.index)
 	return &ev.event, nil
 }
 
@@ -353,6 +412,7 @@ func (r *Replay) NextChild(workflowType string) (*protocol.WorkflowHistoryEvent,
 	}
 	c.children++
 	c.next++
+	r.advanceClock(ev.index)
 	return &ev.event, nil
 }
 
@@ -410,12 +470,23 @@ func (r *Replay) earliestBodyCommand() (int, bool) {
 // caller must call ConsumeUpdate before invoking its handler, which consumes
 // its own command events under EnterOwner.
 func (r *Replay) NextUpdateBeforeCommand() (*Update, bool) {
+	return r.NextUpdateBefore(-1)
+}
+
+// NextUpdateBefore is NextUpdateBeforeCommand limited to boundaries recorded
+// before history index limit; a negative limit adds no bound. A fired timer
+// applies the boundaries recorded before its TimerFired event this way before
+// the clock moves to the fire time.
+func (r *Replay) NextUpdateBefore(limit int) (*Update, bool) {
 	if r == nil || r.updateCursor >= len(r.updates) {
 		return nil, false
 	}
 	update := &r.updates[r.updateCursor]
 	commandIndex, hasCommand := r.earliestBodyCommand()
 	if hasCommand && update.index > commandIndex {
+		return nil, false
+	}
+	if limit >= 0 && update.index >= limit {
 		return nil, false
 	}
 	return update, true
@@ -430,6 +501,7 @@ func (r *Replay) ConsumeUpdate(taskID string) bool {
 	if taskID != "" && r.updates[r.updateCursor].TaskID != taskID {
 		return false
 	}
+	r.advanceClock(r.updates[r.updateCursor].index)
 	r.updateCursor++
 	return true
 }
@@ -437,16 +509,31 @@ func (r *Replay) ConsumeUpdate(taskID string) bool {
 // IsTimerFired reports whether a TimerFired event keyed on the same task_id
 // as the supplied TimerStarted event exists in history.
 func (r *Replay) IsTimerFired(timerStarted *protocol.WorkflowHistoryEvent) bool {
+	_, fired := r.TimerFired(timerStarted)
+	return fired
+}
+
+// TimerFired returns the history index of the TimerFired event for the
+// supplied TimerStarted event, if one is recorded.
+func (r *Replay) TimerFired(timerStarted *protocol.WorkflowHistoryEvent) (int, bool) {
 	if timerStarted == nil || timerStarted.TaskID == "" {
-		return false
+		return 0, false
 	}
 	for i := range r.history {
 		ev := &r.history[i]
 		if ev.Type == EventTimerFired && ev.TaskID == timerStarted.TaskID {
-			return true
+			return i, true
 		}
 	}
-	return false
+	return 0, false
+}
+
+// ObserveTimerFired moves the clock to the fire time of the TimerFired event
+// at index, which TimerFired returned, when the workflow resolves that timer.
+func (r *Replay) ObserveTimerFired(index int) {
+	if index >= 0 && index < len(r.history) && r.history[index].Type == EventTimerFired {
+		r.advanceClock(index)
+	}
 }
 
 // IsActivityCanceled reports whether the activity scheduled at this index
@@ -487,11 +574,12 @@ func (r *Replay) HasActivityRetryScheduled(scheduled *protocol.WorkflowHistoryEv
 // CheckCancellation returns ErrCancellationRequested if the workflow has a
 // recorded WorkflowCancellationRequested event. Workflow context methods
 // call this before scheduling new commands so cancellation propagates
-// promptly during replay.
+// promptly during replay. Observing the request moves the clock to its time.
 func (r *Replay) CheckCancellation() error {
 	if r == nil || !r.cancellationRequested {
 		return nil
 	}
+	r.advanceClock(r.cancellationIndex)
 	return ErrCancellationRequested
 }
 
