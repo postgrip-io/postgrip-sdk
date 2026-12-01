@@ -50,7 +50,8 @@ query or update execution starts in the default `cancellable` scope.
 The workflow facade (`typescript/src/agent/workflow.ts`,
 `python/src/postgrip/agent/workflow.py`) owns scope propagation; Agent
 orchestration and the `_replay` model are unchanged except that TypeScript's
-Agent no longer initializes the removed private stack field. No generated
+Agent no longer initializes the removed private stack field. The TypeScript
+and Python release notes record the fix. No generated
 files, public exports or histories change. Workflows that only used scopes
 sequentially behave identically. A workflow whose sibling branch previously
 inherited a shielded scope by accident now observes cancellation in that
