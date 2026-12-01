@@ -44,6 +44,21 @@ When the body suspends, the agent calls `BlockTask` on the runtime service. The 
 !!! warning "Workflow bodies must be deterministic"
     Because the body re-runs on every redelivery, anything that varies between runs — calling `time.time()`, generating wall-clock-driven random IDs, iterating a dict and using insertion order to schedule commands — eventually produces a `WorkflowDeterminismViolation`. Use `workflow.now()` for time, deterministic IDs, and stable iteration order (e.g. sort keys) when looping.
 
+## Workflow time
+
+`workflow.now()` returns logical time derived from durable history, not wall
+time. It starts at the workflow's `WorkflowExecutionStarted` event (or, when
+history has none, the workflow task's `created_at`) and moves forward, never
+back, to the recorded time of each command the replay consumes, each fired
+timer the workflow resolves and the cancellation request once observed. Values
+are UTC, truncated to whole milliseconds, so every replay of the same history
+observes the same time at the same point and takes the same time-dependent
+branch. Activity and child outcomes and signals do not move it: after them it
+still shows the latest consumed event. Completed updates replay when their
+handler is registered, so a replayed handler sees the time at that point. A
+new timer's deadline is scheduled from wall time. Workflows that need the
+current wall time call an activity.
+
 ## The sandbox
 
 The Python SDK ships with an AST-walking sandbox that rejects common nondeterministic APIs at workflow definition load time:

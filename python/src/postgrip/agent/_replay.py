@@ -7,8 +7,10 @@ failure type; the Agent translates the error at its runtime boundary.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -19,6 +21,34 @@ class DeterminismError(Exception):
 _COMMAND_TYPES = frozenset({"ActivityTaskScheduled", "TimerStarted", "ChildWorkflowExecutionStarted"})
 _UPDATE_ACCEPTED = "WorkflowUpdateAccepted"
 _UPDATE_TERMINAL_TYPES = frozenset({"WorkflowUpdateCompleted", "WorkflowUpdateFailed"})
+_WORKFLOW_STARTED = "WorkflowExecutionStarted"
+_FRACTION = re.compile(r"\.(\d+)")
+
+
+def logical_time(value: Any) -> datetime | None:
+    """The millisecond-precision UTC instant of a history or task timestamp.
+
+    Every SDK exposes the same instant for the same event, so sub-millisecond
+    digits are truncated. Unparseable or absent values return ``None``.
+    """
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        text = value.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        # fromisoformat accepts at most microseconds on Python 3.11.
+        text = _FRACTION.sub(lambda match: "." + match.group(1)[:3].ljust(3, "0"), text, count=1)
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    parsed = parsed.astimezone(timezone.utc)
+    return parsed.replace(microsecond=parsed.microsecond // 1000 * 1000)
 
 
 @dataclass
@@ -66,11 +96,13 @@ def ownership_candidates(history: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 class WorkflowReplay:
-    def __init__(self, history: list[dict[str, Any]], owners: Mapping[str, str] | None = None):
+    def __init__(self, history: list[dict[str, Any]], owners: Mapping[str, str] | None = None, *, started_at: Any = None):
         """Build replay state from history and the command owners the Agent read.
 
         *owners* maps a command event's ``task_id`` to the task that issued it;
-        a command missing from it belongs to the body.
+        a command missing from it belongs to the body. *started_at* is the
+        source workflow task's creation time, the logical clock's start when
+        history has no ``WorkflowExecutionStarted`` event.
         """
         self.history = history
         owners = owners or {}
@@ -100,6 +132,32 @@ class WorkflowReplay:
         self.cancellation = history[self._cancellation_index] if self._cancellation_index >= 0 else None
         # The first determinism error raised; a caught one still fails the task.
         self.determinism_error: DeterminismError | None = None
+        # The workflow's logical time. It starts at the workflow start event and
+        # moves forward only to the times of history events the replay consumes,
+        # so every replay of the same history observes the same values.
+        start = next((event for event in history if event.get("type") == _WORKFLOW_STARTED), None)
+        self._clock = logical_time(start.get("created_at")) if start is not None else logical_time(started_at)
+
+    def now(self) -> datetime | None:
+        """The logical time in UTC milliseconds, or ``None`` without a start time.
+
+        Wall time, live task state and history events the replay has not
+        consumed never change it.
+        """
+        return self._clock
+
+    def observe_timer_fired(self, timer_started: dict[str, Any]) -> None:
+        """Move the clock to the fire time when the workflow resolves a fired timer."""
+        index = next((index for index, event in enumerate(self.history)
+                      if event.get("type") == "TimerFired" and event.get("task_id") == timer_started.get("task_id")), -1)
+        self._advance(index)
+
+    def _advance(self, index: int) -> None:
+        if index < 0:
+            return
+        value = logical_time(self.history[index].get("created_at"))
+        if value is not None and (self._clock is None or value > self._clock):
+            self._clock = value
 
     def next_activity(self, activity_type: str) -> dict[str, Any] | None:
         cursor = self._current()
@@ -107,6 +165,7 @@ class WorkflowReplay:
         if event and (event.get("attributes") or {}).get("activity_type") != activity_type:
             raise self._fail(f"activity command changed at index {cursor.activities + 1}: history={(event.get('attributes') or {}).get('activity_type')} replay={activity_type}")
         if event:
+            self._advance(cursor.events[cursor.next][0])
             cursor.activities += 1
             cursor.next += 1
         return event
@@ -118,6 +177,7 @@ class WorkflowReplay:
         if event and duration_ms is not None and history_duration is not None and round(duration_ms) != history_duration:
             raise self._fail(f"timer command changed at index {cursor.timers + 1}: history={history_duration} replay={round(duration_ms)}")
         if event:
+            self._advance(cursor.events[cursor.next][0])
             cursor.timers += 1
             cursor.next += 1
         return event
@@ -128,6 +188,7 @@ class WorkflowReplay:
         if event and (event.get("attributes") or {}).get("workflow_type") != workflow_type:
             raise self._fail(f"child workflow command changed at index {cursor.children + 1}: history={(event.get('attributes') or {}).get('workflow_type')} replay={workflow_type}")
         if event:
+            self._advance(cursor.events[cursor.next][0])
             cursor.children += 1
             cursor.next += 1
         return event
@@ -238,7 +299,11 @@ class WorkflowReplay:
         cursor = self._current()
         # Match pre-cancellation commands before entering cleanup; recorded
         # cleanup commands after cancellation must not hide that request.
-        return cursor.next >= len(cursor.events) or cursor.events[cursor.next][0] > self._cancellation_index
+        observed = cursor.next >= len(cursor.events) or cursor.events[cursor.next][0] > self._cancellation_index
+        if observed:
+            # Observing the request moves the clock to its time.
+            self._advance(self._cancellation_index)
+        return observed
 
     def cancellation_reason(self) -> str:
         reason = (self.cancellation.get("attributes") or {}).get("reason") if self.cancellation else None

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `workflow.now()` returns logical time from durable history instead of the
+  wall time when each workflow task ran. It starts at the workflow's
+  `WorkflowExecutionStarted` event, or the workflow task's `created_at`, and
+  advances to the time of each consumed command, resolved timer fire and
+  observed cancellation, in UTC milliseconds. Redelivering the same history
+  yields the same values and commands.
+
 - `workflow.CancellationScope` is local to each concurrent branch. An
   `asyncio.gather` sibling started while another branch was inside
   `CancellationScope.non_cancellable` inherited that scope, so after

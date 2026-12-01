@@ -29,7 +29,6 @@ type workflowContext struct {
 	taskID       string
 	workflowID   string
 	workflowType string
-	now          time.Time
 
 	// replay drives deterministic re-execution against durable history and
 	// is REQUIRED. runWorkflow always builds one before constructing the
@@ -50,6 +49,9 @@ type workflowContext struct {
 }
 
 func newWorkflowContext(ctx context.Context, w *Worker, task *client.Task, workflowID, workflowType string, rp *replay.Replay) *workflowContext {
+	// History without a start event falls back to the source workflow task's
+	// creation time, never to wall time.
+	rp.StartClockAt(task.CreatedAt)
 	return &workflowContext{
 		Context:      ctx,
 		logger:       w.logger.With("workflow_id", workflowID, "workflow_type", workflowType),
@@ -60,12 +62,13 @@ func newWorkflowContext(ctx context.Context, w *Worker, task *client.Task, workf
 		taskID:       task.ID,
 		workflowID:   workflowID,
 		workflowType: workflowType,
-		now:          time.Now().UTC(),
 		replay:       rp,
 	}
 }
 
-func (w *workflowContext) Now() time.Time { return w.now }
+// Now returns the replay's logical time, so every replay of the same history
+// observes the same values at the same points.
+func (w *workflowContext) Now() time.Time { return w.replay.Now() }
 
 func (w *workflowContext) Logger() *slog.Logger { return w.logger }
 
@@ -108,13 +111,19 @@ func isWorkflowSuspended(err error) bool {
 // true, an update whose handler is not registered yet (or which is still in
 // flight) is left for the workflow body to reach its registration point.
 func (w *workflowContext) applyDurableUpdates(deferBoundary bool) error {
+	return w.applyDurableUpdatesBefore(deferBoundary, -1)
+}
+
+// applyDurableUpdatesBefore is applyDurableUpdates limited to boundaries
+// recorded before history index limit; a negative limit adds no bound.
+func (w *workflowContext) applyDurableUpdatesBefore(deferBoundary bool, limit int) error {
 	// A handler's own commands never apply later boundaries: that would run a
 	// later update inside an earlier one and reverse their order.
 	if w.replay == nil || w.replay.HandlerActive() {
 		return nil
 	}
 	for {
-		update, ok := w.replay.NextUpdateBeforeCommand()
+		update, ok := w.replay.NextUpdateBefore(limit)
 		if !ok {
 			return nil
 		}
@@ -210,7 +219,19 @@ func (w *workflowContext) Sleep(d time.Duration) error {
 			return translateReplayError(err)
 		}
 		if started != nil {
-			if w.replay.IsTimerFired(started) {
+			if firedIndex, fired := w.replay.TimerFired(started); fired {
+				// Updates recorded before the fire apply at their own time,
+				// whether or not the timer had fired when an earlier replay ran.
+				if err := w.applyDurableUpdatesBefore(true, firedIndex); err != nil {
+					return err
+				}
+				// A pending update recorded before the fire stops replay at
+				// its boundary, as before a command, so its live handler runs
+				// at the time its completed replay will observe.
+				if update, ok := w.replay.NextUpdateBefore(firedIndex); ok && !update.Completed && !update.Failed && w.updateHandlers[update.Name] != nil {
+					return workflow.NewSuspended("workflow replay reached pending update %s", update.Name)
+				}
+				w.replay.ObserveTimerFired(firedIndex)
 				return w.afterDurableCommand(nil)
 			}
 			return w.afterDurableCommand(workflow.NewSuspended("waiting for timer (duration=%dms)", durationMs))
@@ -233,7 +254,9 @@ func (w *workflowContext) Sleep(d time.Duration) error {
 			"workflowTaskId": w.taskID,
 			"timerId":        hex.EncodeToString(idBytes[:]),
 			"durationMs":     durationMs,
-			"fireAt":         w.now.Add(d).UTC().Format(time.RFC3339Nano),
+			// Scheduling runs once, so the deadline is wall time, not logical
+			// time, which could already be in the past.
+			"fireAt": time.Now().UTC().Add(d).Format(time.RFC3339Nano),
 		}),
 	}); err != nil {
 		return fmt.Errorf("postgrip-agent: schedule timer: %w", err)
