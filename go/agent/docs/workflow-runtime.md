@@ -86,6 +86,10 @@ The runtime service handles retries based on `RetryPolicy`. From the workflow bo
 
 If the activity returned a `failure.Application` with `NonRetryable: true`, the runtime service skips retries and surfaces the failure immediately. Use `failure.NewNonRetryable(...)` from inside an activity for permanent errors (validation failures, "not found", etc.).
 
+### Published error text
+
+When an activity, workflow, query or update returns an error, the worker publishes its text as the task's fail reason and failure message; a block reason is published as well. It first sanitizes that text: control characters become spaces, recognized credentials (`Bearer`/`Basic` credentials, `token=`/`password:`-style values, private key blocks and PostGrip tokens) become `[REDACTED]`, and the text is cut to 2048 code points ending in `... [truncated]`. `failure.ToInfo` and the error your code returns are unchanged, as are the failure type and details. The [sanitization design](https://github.com/postgrip-io/postgrip-sdk/blob/main/docs/design/task-error-sanitization-20261201.md) owns the exact rules, which every SDK language shares. It is not a secret scanner: keep other secrets out of error text.
+
 ## Timers
 
 `ctx.Sleep(d)` is not `time.Sleep`. It enqueues a durable timer task with the runtime service:

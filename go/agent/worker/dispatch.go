@@ -99,7 +99,7 @@ func (w *Worker) runWorkflow(ctx context.Context, task *client.Task) (*client.Ta
 			"workflow_id", workflowID,
 			"error", err,
 		)
-		if _, blockErr := w.opts.Connection.BlockTask(ctx, task.ID, w.opts.AgentID, "workflow history fetch failed: "+err.Error()); blockErr != nil {
+		if _, blockErr := w.blockTask(ctx, task.ID, "workflow history fetch failed: "+err.Error()); blockErr != nil {
 			w.logger.Warn("block workflow task after history failure", "task_id", task.ID, "error", blockErr)
 			return &client.TaskResult{}, blockErr
 		}
@@ -125,7 +125,7 @@ func (w *Worker) runWorkflow(ctx context.Context, task *client.Task) (*client.Ta
 		// the workflow failed, which is wrong — the workflow hasn't
 		// failed, it's waiting.
 		if isWorkflowSuspended(err) {
-			if _, blockErr := w.opts.Connection.BlockTask(ctx, task.ID, w.opts.AgentID, err.Error()); blockErr != nil {
+			if _, blockErr := w.blockTask(ctx, task.ID, err.Error()); blockErr != nil {
 				w.logger.Warn("block workflow task failed", "task_id", task.ID, "error", blockErr)
 				return &client.TaskResult{}, blockErr
 			}
@@ -205,7 +205,7 @@ func (w *Worker) runWorkflowUpdate(ctx context.Context, task *client.Task) (*cli
 	}
 	if err != nil {
 		if workflow.IsSuspended(err) {
-			if _, blockErr := w.opts.Connection.BlockTask(ctx, task.ID, w.opts.AgentID, err.Error()); blockErr != nil {
+			if _, blockErr := w.blockTask(ctx, task.ID, err.Error()); blockErr != nil {
 				w.logger.Warn("block workflow update task failed", "task_id", task.ID, "error", blockErr)
 				return &client.TaskResult{}, blockErr
 			}

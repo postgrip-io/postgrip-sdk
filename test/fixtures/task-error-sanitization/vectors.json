@@ -1,0 +1,139 @@
+{
+  "redaction_pattern": "(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\\s\\S]*))|((?:[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee])[A-Za-z0-9_-]*[\"']?[ ]*[:=][ ]*)((?:\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"?|'(?:[^'\\\\]|\\\\[\\s\\S])*'?|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\\s\\S]*)|(?:[Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc]) +[A-Za-z0-9._~+/=-]+|[^ \"'`,;&<>(){}\\[\\]]+))|\\b((?:[Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc]))( +)[A-Za-z0-9._~+/=-]+|(?:pgt|pgss|pgsvc)_[A-Za-z0-9_-]+",
+  "max_code_points": 2048,
+  "truncation_marker": "... [truncated]",
+  "vectors": [
+    {
+      "name": "plain text is unchanged",
+      "input": "activity Charge failed: card declined (code 51); bad token, token expired",
+      "expected": "activity Charge failed: card declined (code 51); bad token, token expired"
+    },
+    {
+      "name": "authorization header with bearer credential",
+      "input": "request failed: Authorization: Bearer abc.def-123/x=",
+      "expected": "request failed: Authorization: [REDACTED]"
+    },
+    {
+      "name": "standalone bearer credential in any case",
+      "input": "upstream said BEARER eyJhbGciOi.payload.sig was rejected",
+      "expected": "upstream said BEARER [REDACTED] was rejected"
+    },
+    {
+      "name": "basic credential",
+      "input": "proxy sent Basic dXNlcjpwYXNz",
+      "expected": "proxy sent Basic [REDACTED]"
+    },
+    {
+      "name": "embedded response body",
+      "input": "call failed: responseBody={\"code\":\"UNAUTHORIZED\",\"message\":\"bad token\",\"access_token\":\"s3cr3t value\",\"refreshToken\":\"r-123\"}",
+      "expected": "call failed: responseBody={\"code\":\"UNAUTHORIZED\",\"message\":\"bad token\",\"access_token\":\"[REDACTED]\",\"refreshToken\":\"[REDACTED]\"}"
+    },
+    {
+      "name": "PostGrip credentials",
+      "input": "token pgt_AbC123_x and ?ticket=pgss_t0k&x=1 and pgsvc_abc-9",
+      "expected": "token [REDACTED] and ?ticket=[REDACTED]&x=1 and [REDACTED]"
+    },
+    {
+      "name": "key and value forms",
+      "input": "password=hunter2; api_key: abc123, X-Api-Key=k1 secret='a b' Cookie: session=abc; theme=dark PASSWD = p",
+      "expected": "password=[REDACTED]; api_key: [REDACTED], X-Api-Key=[REDACTED] secret='[REDACTED]' Cookie: [REDACTED]; theme=dark PASSWD = [REDACTED]"
+    },
+    {
+      "name": "escaped quote inside a quoted value",
+      "input": "{\"password\":\"a\\\"b c\",\"user\":\"ann\"}",
+      "expected": "{\"password\":\"[REDACTED]\",\"user\":\"ann\"}"
+    },
+    {
+      "name": "credential with non-ASCII text",
+      "input": "caf\u00e9 \u2615 token=na\u00efve-valeur suite",
+      "expected": "caf\u00e9 \u2615 token=[REDACTED] suite"
+    },
+    {
+      "name": "private key block across lines",
+      "input": "key: -----BEGIN RSA PRIVATE KEY-----\nMIIBVQIBADANBg\nabc+/=\n-----END RSA PRIVATE KEY-----\ntrailing",
+      "expected": "key: [REDACTED] trailing"
+    },
+    {
+      "name": "unterminated private key block",
+      "input": "dump -----BEGIN EC PRIVATE KEY----- MHcCAQEEIOab",
+      "expected": "dump [REDACTED]"
+    },
+    {
+      "name": "key whose value is a private key",
+      "input": "signing secret=-----BEGIN PRIVATE KEY----- abc -----END PRIVATE KEY----- ok",
+      "expected": "signing secret=[REDACTED] ok"
+    },
+    {
+      "name": "control characters become spaces",
+      "input": "line1\nline2\ttab\u0000nul\u001b[31mred\u007fdel\u0085nel\r",
+      "expected": "line1 line2 tab nul [31mred del nel "
+    },
+    {
+      "name": "lone surrogate becomes the replacement character",
+      "input": "lone \ud800 surrogate",
+      "expected": "lone \ufffd surrogate"
+    },
+    {
+      "name": "already sanitized text is stable",
+      "input": "Authorization: [REDACTED] password=[REDACTED] \"token\":\"[REDACTED]\" Bearer [REDACTED]",
+      "expected": "Authorization: [REDACTED] password=[REDACTED] \"token\":\"[REDACTED]\" Bearer [REDACTED]"
+    },
+    {
+      "name": "exactly the bound is unchanged",
+      "input": "y",
+      "repeat": 2048,
+      "expected_prefix": "yyyy",
+      "expected_suffix": "yyyy",
+      "expected_code_points": 2048,
+      "must_not_contain": [
+        "[truncated]"
+      ]
+    },
+    {
+      "name": "one past the bound is truncated",
+      "input": "y",
+      "repeat": 2049,
+      "expected_prefix": "yyyy",
+      "expected_suffix": "y... [truncated]",
+      "expected_code_points": 2048
+    },
+    {
+      "name": "oversized message",
+      "input": "x",
+      "repeat": 5000,
+      "expected_prefix": "xxxx",
+      "expected_suffix": "x... [truncated]",
+      "expected_code_points": 2048
+    },
+    {
+      "name": "oversized message counts code points",
+      "input": "\ud83d\ude00",
+      "repeat": 3000,
+      "expected_prefix": "\ud83d\ude00\ud83d\ude00",
+      "expected_suffix": "\ud83d\ude00... [truncated]",
+      "expected_code_points": 2048
+    },
+    {
+      "name": "oversized message with bearer credentials",
+      "input": "Bearer abc123 ",
+      "repeat": 300,
+      "expected_prefix": "Bearer [REDACTED] Bearer [REDACTED] ",
+      "expected_suffix": "Bearer [REDACTED]... [truncated]",
+      "expected_code_points": 2048,
+      "must_not_contain": [
+        "abc123"
+      ]
+    },
+    {
+      "name": "redaction growth is bounded",
+      "input": "pgt_a ",
+      "repeat": 341,
+      "expected_prefix": "[REDACTED] [REDACTED] ",
+      "expected_suffix": "... [truncated]",
+      "expected_code_points": 2048,
+      "must_not_contain": [
+        "pgt_"
+      ]
+    }
+  ]
+}

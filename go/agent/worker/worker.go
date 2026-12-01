@@ -254,8 +254,9 @@ func (w *Worker) handleTask(ctx context.Context, task *client.Task) {
 			}
 			return
 		}
-		result.Failure = failure.ToInfo(err)
-		if _, failErr := w.opts.Connection.FailTask(taskCtx, task.ID, w.opts.AgentID, err.Error(), result); failErr != nil {
+		reason, info := failureReport(err)
+		result.Failure = info
+		if _, failErr := w.opts.Connection.FailTask(taskCtx, task.ID, w.opts.AgentID, reason, result); failErr != nil {
 			logger.Warn("fail task failed", "error", failErr)
 		}
 		return

@@ -34,6 +34,11 @@
   and a workflow kept scheduling commands for a task another Agent or
   PostGrip now owned.
 
+- The agent sanitizes the error text it publishes for a failed or blocked
+  task, including `failed` events: control characters become spaces,
+  recognized credentials become `[REDACTED]`, and the text is bounded to 2048
+  code points. The rules are shared by every SDK language.
+
 - `wait_until_running` reads a `failed` sandbox at the current generation, as
   readiness already was and as the TypeScript client does: a `failed` left
   over from the previous generation, as right after `start` on a failed

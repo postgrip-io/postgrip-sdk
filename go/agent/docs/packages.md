@@ -8,7 +8,7 @@ nav_order: 4
 
 The unified Go module contains root, Agent, Worker-management, Service-management
 and protocol packages. This page describes the Agent runtime subtree: five
-public packages and its internal replay/JSON infrastructure.
+public packages and its internal replay, JSON and error-text infrastructure.
 
 ```
 github.com/postgrip-io/postgrip-agent-sdks/go/agent/
@@ -19,13 +19,14 @@ github.com/postgrip-io/postgrip-agent-sdks/go/agent/
 ├─ failure/            Application/Cancelled/Timeout/TaskFailed
 └─ internal/
    ├─ replay/          Workflow replay engine (cursor over durable history)
-   └─ jsonenv/         JSON helpers shared by client + worker
+   ├─ jsonenv/         JSON helpers shared by client + worker
+   └─ taskerror/       Sanitizer for error text the worker publishes
 ```
 
 ## Dependency graph
 
 ```
-worker → client, workflow, activity, failure, internal/replay, internal/jsonenv
+worker → client, workflow, activity, failure, internal/replay, internal/jsonenv, internal/taskerror
 client → workflow, failure, internal/jsonenv, go/internal/transport
 workflow, activity, failure, internal/replay, internal/jsonenv → go/protocol
 ```
@@ -166,3 +167,7 @@ The engine deliberately returns *its own* sentinel errors (`ErrCancellationReque
 ## internal/jsonenv
 
 Tiny JSON helpers — `Marshal` (panics on failure, used for wire payloads) and `DecodeResult` (decodes `TaskResult.Value` into a target). Both `client` and `worker` need them; living in `internal/` keeps them off the public API surface.
+
+## internal/taskerror
+
+`Sanitize` — the pure model that bounds and redacts error text before `worker` publishes it as a fail reason, failure message or block reason. It imports only the standard library. The [sanitization design](https://github.com/postgrip-io/postgrip-sdk/blob/main/docs/design/task-error-sanitization-20261201.md) owns its rules.
