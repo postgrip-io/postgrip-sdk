@@ -6,6 +6,8 @@ import { CancelledFailure, isTerminalTaskMutation } from './errors.js';
 interface ActivityRuntime {
   taskId: string;
   activityType: string;
+  /** Aborted when the Agent loses this task's lease. */
+  signal: AbortSignal;
   heartbeat: (details?: Record<string, unknown>) => Promise<void>;
   emit: (event: ActivityEventInput) => Promise<void>;
 }
@@ -15,6 +17,12 @@ const activityRuntimeStorage = new AsyncLocalStorage<ActivityRuntime>();
 export interface ActivityInfo {
   taskId: string;
   activityType: string;
+  /**
+   * Aborted when the Agent learns that it no longer holds this task's lease:
+   * the task was cancelled, ended or leased to another Agent. The Agent then
+   * reports nothing for the task, so stop work and return or throw promptly.
+   */
+  cancellationSignal: AbortSignal;
 }
 
 export interface MilestoneOptions {
@@ -44,12 +52,17 @@ export function activityInfo(): ActivityInfo {
   return {
     taskId: runtime.taskId,
     activityType: runtime.activityType,
+    cancellationSignal: runtime.signal,
   };
 }
 
 export async function heartbeat(details?: Record<string, unknown>): Promise<void> {
+  const runtime = currentActivityRuntime();
+  if (runtime.signal.aborted) {
+    throw new CancelledFailure('activity cancellation requested');
+  }
   try {
-    await currentActivityRuntime().heartbeat(details);
+    await runtime.heartbeat(details);
   } catch (err) {
     if (isTerminalTaskMutation(err)) {
       throw new CancelledFailure('activity cancellation requested');

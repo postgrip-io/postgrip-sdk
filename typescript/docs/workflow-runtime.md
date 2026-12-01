@@ -237,6 +237,10 @@ async function longRunning(items: unknown[]): Promise<number> {
 }
 ```
 
+## Losing a task's lease
+
+The Agent renews each task's lease while it runs. When PostGrip answers a renewal, or an activity's `heartbeat()`, with a `409` saying the task is cancelled, terminal or no longer leased to this Agent, the Agent no longer owns the task. It stops renewing, aborts `activityInfo().cancellationSignal`, and reports nothing for the task: no completion, failure, block, event or new command. A later `heartbeat()` throws `CancelledFailure` without a request, and a workflow's next command or event throws inside the workflow. JavaScript cannot interrupt running code, so the Agent waits for the activity or workflow to return or throw, or, for an activity with a lease timeout, until that timeout; pass the signal to `fetch` and other abortable calls, or check it between steps. Other renewal failures, such as a dropped connection, do not stop the task; PostGrip lets the current owner keep mutating an expired lease until the task is leased again. A request already in flight is still sent; PostGrip refuses it.
+
 ## ContinueAsNew
 
 Long-running workflows accumulate history. Eventually that history gets big enough to slow down replay. The fix is `continueAsNew`: end the current run and atomically schedule a new run with a fresh history.

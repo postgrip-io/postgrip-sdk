@@ -58,6 +58,8 @@ export class Agent {
   private readonly inFlightTasks = new Set<Promise<void>>();
   /** Per-invocation chain that schedules new commands one at a time, in call order. */
   private readonly commandQueues = new WeakMap<WorkflowReplay, Promise<unknown>>();
+  /** Per-invocation lease signal, aborted once the Agent no longer owns the workflow task. */
+  private readonly leases = new WeakMap<WorkflowReplay, AbortSignal>();
   private runController: AbortController | undefined;
 
   private constructor(options: AgentOptions) {
@@ -182,7 +184,7 @@ export class Agent {
 
   private async executeTask(task: Task<WorkflowPayload | ActivityInvocationPayload | WorkflowQueryPayload | WorkflowUpdatePayload>): Promise<void> {
     if (task.type.startsWith('activity:')) {
-      await this.withLeaseRenewal(task as Task<ActivityInvocationPayload>, () => this.executeActivityTask(task as Task<ActivityInvocationPayload>));
+      await this.withLeaseRenewal(task as Task<ActivityInvocationPayload>, (lease) => this.executeActivityTask(task as Task<ActivityInvocationPayload>, lease));
       return;
     }
     if (task.type.startsWith('query:')) {
@@ -197,10 +199,10 @@ export class Agent {
   }
 
   private async executeWorkflowTask(task: Task<WorkflowPayload>): Promise<void> {
-    await this.withLeaseRenewal(task, () => this.executeWorkflowTaskLeased(task));
+    await this.withLeaseRenewal(task, (lease) => this.executeWorkflowTaskLeased(task, lease.signal));
   }
 
-  private async executeWorkflowTaskLeased(task: Task<WorkflowPayload>): Promise<void> {
+  private async executeWorkflowTaskLeased(task: Task<WorkflowPayload>, lease: AbortSignal): Promise<void> {
     const startedAt = new Date().toISOString();
     let replay: WorkflowReplay | undefined;
     try {
@@ -218,6 +220,7 @@ export class Agent {
       const history = await this.workflowHistory(workflowRunId);
       const workflowReplay = new WorkflowReplay(history, await this.readCommandOwners(history));
       replay = workflowReplay;
+      this.leases.set(workflowReplay, lease);
       const handlers = new WorkflowHandlers(workflowReplay);
       await this.emit(task.id, 'started', 'workflow', `started workflow ${workflowType}`, { workflowType });
       let value: unknown;
@@ -238,7 +241,10 @@ export class Agent {
           setSignalHandler: (name, handler) => handlers.setSignalHandler(name, handler),
           setQueryHandler: (name, handler) => handlers.setQueryHandler(name, handler),
           setUpdateHandler: (name, handler) => handlers.setUpdateHandler(name, handler),
-          emit: (event) => this.emit(task.id, event.kind ?? 'progress', event.stage, event.message, event.details),
+          emit: async (event) => {
+            throwIfLeaseLost(lease);
+            await this.emit(task.id, event.kind ?? 'progress', event.stage, event.message, event.details);
+          },
         }, () => workflow(...(task.payload?.args ?? [])));
       } finally {
         // Every command this invocation started must settle before the task is
@@ -246,6 +252,8 @@ export class Agent {
         // it against an incomplete history prefix.
         await this.drainCommands(workflowReplay);
       }
+      // A task whose lease is lost belongs to the server or another Agent.
+      if (lease.aborted) return;
       // A completing workflow must have replayed every command it recorded.
       replayCommand(() => workflowReplay.checkBodyConsumed());
       throwIfNondeterministic(workflowReplay);
@@ -258,6 +266,7 @@ export class Agent {
       await this.emit(task.id, 'completed', 'workflow', `completed workflow ${workflowType}`);
       await this.connection.completeTask(task.id, this.identity, result).catch(ignoreTerminalTaskMutation);
     } catch (thrown) {
+      if (lease.aborted) return;
       // Nondeterminism is sticky: a recorded violation fails the task even when
       // workflow code caught it and then suspended, continued or raised.
       if (thrown instanceof ContinueAsNewCommand) {
@@ -304,16 +313,17 @@ export class Agent {
   }
 
   private async executeQueryTask(task: Task<WorkflowQueryPayload>): Promise<void> {
-    await this.withLeaseRenewal(task, () => this.executeHandlerTaskLeased(task, 'query'));
+    await this.withLeaseRenewal(task, (lease) => this.executeHandlerTaskLeased(task, 'query', lease.signal));
   }
 
   private async executeUpdateTask(task: Task<WorkflowUpdatePayload>): Promise<void> {
-    await this.withLeaseRenewal(task, () => this.executeHandlerTaskLeased(task, 'update'));
+    await this.withLeaseRenewal(task, (lease) => this.executeHandlerTaskLeased(task, 'update', lease.signal));
   }
 
   private async executeHandlerTaskLeased(
     task: Task<WorkflowQueryPayload | WorkflowUpdatePayload>,
     kind: 'query' | 'update',
+    lease: AbortSignal,
   ): Promise<void> {
     const startedAt = new Date().toISOString();
     const payload = task.payload;
@@ -372,6 +382,7 @@ export class Agent {
         throw ApplicationFailure.nonRetryable(`${kind} ${name} is not registered`, missingCode, name);
       }
       const value = await Promise.resolve(handler(...(payload.args ?? [])));
+      if (lease.aborted) return;
       await this.emit(task.id, 'completed', kind, `completed ${kind} ${name}`);
       await this.connection.completeTask(task.id, this.identity, {
         value,
@@ -380,6 +391,7 @@ export class Agent {
         finished_at: new Date().toISOString(),
       }).catch(ignoreTerminalTaskMutation);
     } catch (err) {
+      if (lease.aborted) return;
       const message = err instanceof Error ? err.message : String(err);
       await this.emit(task.id, 'failed', kind, message).catch(() => undefined);
       await this.connection.failTask(task.id, this.identity, message, {
@@ -562,7 +574,7 @@ export class Agent {
     return predicate();
   }
 
-  private async executeActivityTask(task: Task<ActivityInvocationPayload>): Promise<void> {
+  private async executeActivityTask(task: Task<ActivityInvocationPayload>, lease: AbortController): Promise<void> {
     const startedAt = new Date().toISOString();
     const activityType = task.payload?.activityType ?? task.type.replace(/^activity:/, '');
     const activity = this.activities[activityType];
@@ -575,13 +587,19 @@ export class Agent {
         runInActivityRuntime({
           taskId: task.id,
           activityType,
+          signal: lease.signal,
           heartbeat: async (details) => {
-            await this.connection.heartbeatTask(task.id, this.identity, {
-              kind: 'heartbeat',
-              stage: 'activity',
-              message: `activity ${activityType} heartbeat`,
-              details,
-            });
+            try {
+              await this.connection.heartbeatTask(task.id, this.identity, {
+                kind: 'heartbeat',
+                stage: 'activity',
+                message: `activity ${activityType} heartbeat`,
+                details,
+              });
+            } catch (err) {
+              if (isTerminalTaskMutation(err)) loseLease(lease, task);
+              throw err;
+            }
           },
           emit: async (event) => {
             await this.connection.appendTaskEvent(task.id, this.identity, event);
@@ -590,6 +608,7 @@ export class Agent {
         activityTimeoutMs(task.lease_timeout_seconds),
         `activity ${activityType} timed out`,
       );
+      if (lease.signal.aborted) return;
       await this.emit(task.id, 'completed', 'activity', `completed activity ${activityType}`);
       await this.connection.completeTask(task.id, this.identity, {
         value,
@@ -598,6 +617,7 @@ export class Agent {
         finished_at: new Date().toISOString(),
       }).catch(ignoreTerminalTaskMutation);
     } catch (err) {
+      if (lease.signal.aborted) return;
       const message = err instanceof Error ? err.message : String(err);
       await this.emit(task.id, 'failed', 'activity', message).catch(() => undefined);
       await this.connection.failTask(task.id, this.identity, message, {
@@ -717,8 +737,12 @@ export class Agent {
   private scheduleInOrder<T>(replay: WorkflowReplay, schedule: () => Promise<T>): Promise<T> {
     const previous = this.commandQueues.get(replay) ?? Promise.resolve();
     // A failed earlier enqueue rejects every later one, so history never
-    // records a later command without the earlier one.
-    const next = previous.then(schedule);
+    // records a later command without the earlier one. A lost lease rejects
+    // every command not yet sent.
+    const next = previous.then(() => {
+      throwIfLeaseLost(this.leases.get(replay));
+      return schedule();
+    });
     this.commandQueues.set(replay, next);
     next.catch(() => undefined);
     return next;
@@ -741,12 +765,19 @@ export class Agent {
     await this.connection.appendTaskEvent(taskId, this.identity, { kind, stage, message, details });
   }
 
+  /**
+   * Renews the task's lease while `fn` runs. When PostGrip answers a renewal
+   * with a terminal or not-leased 409, the Agent no longer owns the task: it
+   * aborts the lease signal passed to `fn` and stops renewing, and `fn` must
+   * then report nothing. Other renewal failures are retried on the next tick.
+   */
   private async withLeaseRenewal<T>(
     task: Task<WorkflowPayload | ActivityInvocationPayload | WorkflowQueryPayload | WorkflowUpdatePayload>,
-    fn: () => Promise<T>,
+    fn: (lease: AbortController) => Promise<T>,
   ): Promise<T> {
     let stopped = false;
     const controller = new AbortController();
+    const lease = new AbortController();
     const intervalMs = leaseRenewalIntervalMs(task.lease_timeout_seconds);
     const renew = async () => {
       await this.connection.heartbeatTask(task.id, this.identity, {
@@ -756,20 +787,21 @@ export class Agent {
       });
     };
     const loop = (async () => {
-      while (!stopped) {
+      while (!stopped && !lease.signal.aborted) {
         await delay(intervalMs, controller.signal);
-        if (stopped) return;
+        if (stopped || lease.signal.aborted) return;
         try {
           await renew();
         } catch (err) {
           if (isTerminalTaskMutation(err)) {
+            loseLease(lease, task);
             return;
           }
         }
       }
     })();
     try {
-      return await fn();
+      return await fn(lease);
     } finally {
       stopped = true;
       controller.abort();
@@ -778,6 +810,24 @@ export class Agent {
   }
 
 }
+/** Raised inside task work once the Agent no longer holds the task's lease. */
+class LeaseLost extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LeaseLost';
+  }
+}
+
+function loseLease(lease: AbortController, task: Task<unknown>): void {
+  if (!lease.signal.aborted) {
+    lease.abort(new LeaseLost(`postgrip-agent: task ${task.id} is no longer leased by this agent`));
+  }
+}
+
+function throwIfLeaseLost(lease: AbortSignal | undefined): void {
+  if (lease?.aborted) throw lease.reason;
+}
+
 class WorkflowBlocked extends Error {
   constructor(message: string, readonly cancellationScope: 'cancellable' | 'non_cancellable' = 'cancellable') {
     super(message);

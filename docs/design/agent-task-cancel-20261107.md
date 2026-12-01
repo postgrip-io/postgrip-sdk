@@ -101,7 +101,9 @@ TASK_CANCELLED` with a message that still says the task is terminal. The
 TypeScript and Python runtimes already read such a 409 as cancellation:
 lease renewal stops, `activity.heartbeat()` raises `CancelledFailure`, and a
 refused complete or fail is ignored. Their checks now also accept the code
-itself, so a change of message does not hide a cancel.
+itself, so a change of message does not hide a cancel. [Task lease
+ownership](task-lease-ownership-20261201.md) later made both also cancel the
+task's work and report nothing for it, as the Go Worker does.
 
 The Go Worker logged a failed heartbeat and kept going, then logged the
 refused complete or fail. It now reads a heartbeat 409 with `TASK_CANCELLED`,

@@ -10,6 +10,13 @@
   each other. A scope now applies only to the branch that enters it and to
   branches started inside it.
 
+- The managed `Agent` ties task work to its lease. When a lease renewal or an
+  activity heartbeat is answered with a terminal or not-leased `409`, the
+  Agent aborts the new `ActivityInfo.cancellationSignal`, rejects the
+  workflow's next command or event, and reports nothing for the task. Before,
+  an activity that did not heartbeat ran to completion and a workflow kept
+  scheduling commands for a task another Agent or PostGrip now owned.
+
 - The managed `Agent` bounds lease timers. A lease timeout above about 74
   days made the renewal interval exceed the platform timer limit, which
   runs such a timer after 1 ms, so the Agent renewed the lease in a tight

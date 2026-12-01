@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+import contextvars
 import inspect
 import os
 import threading
@@ -16,6 +17,34 @@ from .client import Client, Connection
 from .errors import ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
 
 WORKFLOW_RUNTIME_TASK_TYPES = ["workflow:", "activity:", "query:", "update:"]
+
+
+class _TaskLease:
+    """Whether this Agent still owns the task one invocation is executing."""
+
+    def __init__(self, task_id: str):
+        self.task_id = task_id
+        self.lost = False
+
+
+class _LeaseLost(RuntimeError):
+    """Raised inside task work once the Agent no longer holds the task's lease."""
+
+
+# The lease of the task the current invocation executes; each invocation's
+# asyncio task carries its own copy.
+_current_lease: contextvars.ContextVar[_TaskLease | None] = contextvars.ContextVar("postgrip_task_lease", default=None)
+
+
+def _lease_lost() -> bool:
+    lease = _current_lease.get()
+    return lease is not None and lease.lost
+
+
+def _raise_if_lease_lost() -> None:
+    lease = _current_lease.get()
+    if lease is not None and lease.lost:
+        raise _LeaseLost(f"postgrip-agent: task {lease.task_id} is no longer leased by this agent")
 
 
 class Agent:
@@ -455,12 +484,20 @@ class Agent:
 
     async def _run_activity(self, target: Callable[..., Any], task: dict[str, Any], activity_type: str, args: list[Any], *, timeout_seconds: float | None = None) -> Any:
         async def heartbeat(details: dict[str, Any] | None) -> None:
-            await asyncio.to_thread(self.connection.heartbeat_task, task["id"], self.identity, {
-                "kind": "heartbeat",
-                "stage": "activity",
-                "message": f"activity {activity_type} heartbeat",
-                "details": details,
-            })
+            lease = _current_lease.get()
+            if lease is not None and lease.lost:
+                raise CancelledFailure("activity cancellation requested")
+            try:
+                await asyncio.to_thread(self.connection.heartbeat_task, task["id"], self.identity, {
+                    "kind": "heartbeat",
+                    "stage": "activity",
+                    "message": f"activity {activity_type} heartbeat",
+                    "details": details,
+                })
+            except Exception as exc:
+                if lease is not None and is_terminal_task_mutation(exc):
+                    lease.lost = True
+                raise
 
         async def emit(event: dict[str, Any]) -> None:
             await asyncio.to_thread(self.connection.append_task_event, task["id"], self.identity, event)
@@ -472,6 +509,8 @@ class Agent:
         return await coro
 
     async def _complete_workflow_as_continued(self, task: dict[str, Any], command: workflow.ContinueAsNewCommand, started_at: str) -> None:
+        if _lease_lost():
+            return
         payload = task.get("payload") or {}
         current_workflow_id = payload.get("workflowId") or task["id"]
         next_workflow_id = command.options.get("workflow_id") or command.options.get("workflowId") or f"{current_workflow_id}-continue-{uuid.uuid4()}"
@@ -504,16 +543,31 @@ class Agent:
         })
 
     async def _with_lease_renewal(self, task: dict[str, Any], fn: Callable[[], Awaitable[None]]) -> None:
+        """Run ``fn`` while renewing the task's lease.
+
+        When PostGrip answers a renewal with a terminal or not-leased 409, this
+        Agent no longer owns the task: renewal stops, ``fn``'s asyncio task is
+        cancelled, and the invocation reports nothing even if ``fn`` swallows
+        the cancellation. Other renewal failures are retried on the next tick.
+        """
         stopped = asyncio.Event()
         interval = heartbeat_interval(float(task.get("lease_timeout_seconds") or 30))
+        lease = _TaskLease(task["id"])
+        token = _current_lease.set(lease)
+        try:
+            work = asyncio.ensure_future(fn())
+        finally:
+            _current_lease.reset(token)
 
         async def renew_loop() -> None:
-            while not stopped.is_set():
+            while not stopped.is_set() and not lease.lost:
                 try:
                     await asyncio.wait_for(stopped.wait(), timeout=interval)
                     return
                 except asyncio.TimeoutError:
                     pass
+                if lease.lost:
+                    return
                 try:
                     await asyncio.to_thread(self.connection.heartbeat_task, task["id"], self.identity, {
                         "kind": "heartbeat",
@@ -522,22 +576,34 @@ class Agent:
                     })
                 except Exception as exc:
                     if is_terminal_task_mutation(exc):
+                        lease.lost = True
+                        work.cancel()
                         return
 
         renew_task = asyncio.create_task(renew_loop())
         try:
-            await fn()
+            await work
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            # Only the lost lease's own cancellation ends quietly; an Agent
+            # shutdown or caller cancellation still propagates.
+            if not lease.lost or (current is not None and current.cancelling()):
+                raise
         finally:
             stopped.set()
             await renew_task
 
     async def _emit(self, task_id: str, kind: str, stage: str | None = None, message: str | None = None, details: dict[str, Any] | None = None) -> None:
+        if _lease_lost():
+            return
         try:
             await asyncio.to_thread(self.connection.append_task_event, task_id, self.identity, {"kind": kind, "stage": stage, "message": message, "details": details})
         except Exception:
             pass
 
     async def _complete_task(self, task: dict[str, Any], result: dict[str, Any]) -> None:
+        if _lease_lost():
+            return
         try:
             await asyncio.to_thread(self.connection.complete_task, task["id"], self.identity, result)
         except Exception as exc:
@@ -545,6 +611,8 @@ class Agent:
                 raise
 
     async def _block_task(self, task: dict[str, Any], reason: str) -> None:
+        if _lease_lost():
+            return
         try:
             await asyncio.to_thread(self.connection.block_task, task["id"], self.identity, reason)
         except Exception as exc:
@@ -552,6 +620,8 @@ class Agent:
                 raise
 
     async def _fail_task(self, task: dict[str, Any], message: str, exc: Exception, *, started_at: str | None = None) -> None:
+        if _lease_lost():
+            return
         try:
             await asyncio.to_thread(self.connection.fail_task, task["id"], self.identity, message, {
                 "message": message,
@@ -577,6 +647,8 @@ class Agent:
                 # records a later command without the earlier one.
                 if state.error is not None:
                     raise state.error
+                # A lost lease fails every command not yet sent.
+                _raise_if_lease_lost()
                 try:
                     return await asyncio.to_thread(enqueue, *args)
                 except Exception as exc:

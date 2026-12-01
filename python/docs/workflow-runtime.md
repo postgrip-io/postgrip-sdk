@@ -224,6 +224,10 @@ async def long_running(items: list) -> int:
     return count
 ```
 
+## Losing a task's lease
+
+The Agent renews each task's lease while it runs. When PostGrip answers a renewal, or an activity's `heartbeat()`, with a `409` saying the task is cancelled, terminal or no longer leased to this Agent, the Agent no longer owns the task. It stops renewing, cancels the task's asyncio task (an activity or workflow sees `asyncio.CancelledError` at its next `await`), and reports nothing for it: no completion, failure, block, event or new command. A later `activity.heartbeat()` raises `CancelledFailure` without a request. Code that catches the cancellation still cannot report or schedule commands for that task. Other renewal failures, such as a dropped connection, do not stop the task; PostGrip lets the current owner keep mutating an expired lease until the task is leased again. Synchronous activity code runs on the event loop and cannot be interrupted, and a request already in flight is still sent; PostGrip refuses it.
+
 ## ContinueAsNew
 
 Long-running workflows accumulate history. Eventually that history gets big enough to slow down replay. The fix is `workflow.continue_as_new`: end the current run and atomically schedule a new run with a fresh history.

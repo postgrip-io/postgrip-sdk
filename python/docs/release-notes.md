@@ -26,6 +26,14 @@
   `SANDBOX_RELAY_MAX_FRAME_BYTES` instead of buffering it, ending the session
   without an exit status.
 
+- The managed `Agent` ties task work to its lease. When a lease renewal is
+  answered with a terminal or not-leased `409`, the Agent cancels the task's
+  asyncio task and reports nothing for it, even if the code catches the
+  cancellation; an activity heartbeat answered that way also stops
+  reporting. Before, an activity that did not heartbeat ran to completion
+  and a workflow kept scheduling commands for a task another Agent or
+  PostGrip now owned.
+
 - `wait_until_running` reads a `failed` sandbox at the current generation, as
   readiness already was and as the TypeScript client does: a `failed` left
   over from the previous generation, as right after `start` on a failed
