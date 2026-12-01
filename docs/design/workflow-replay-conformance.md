@@ -457,6 +457,9 @@ and `python/docs` `workflow-runtime.md`) in the same PR.
    replay marked failed handlers and bound replayed handlers to their recorded
    segment, with shared fixtures.
 4. **Logical clock.** Add the replay clock to Go, Python and TypeScript.
+   Go and Python are delivered by
+   [workflow logical time](workflow-logical-time-20261201.md); TypeScript's
+   `workflowInfo().now` remains proposed.
 5. **Introspection.** Report Python replay state.
 
 ## Acceptance

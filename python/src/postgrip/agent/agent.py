@@ -149,7 +149,7 @@ class Agent:
             workflow_id = payload.get("workflowId") or task["id"]
             workflow_run_id = payload.get("runId") or workflow_id
             history = await asyncio.to_thread(self.connection.get_workflow_history, workflow_run_id)
-            replay = WorkflowReplay(history, await self._read_command_owners(history))
+            replay = WorkflowReplay(history, await self._read_command_owners(history), started_at=task.get("created_at"))
             handlers = WorkflowHandlers(replay)
             await self._emit(task["id"], "started", "workflow", f"started workflow {workflow_type}", {"workflowType": workflow_type})
             try:
@@ -215,7 +215,7 @@ class Agent:
             source_workflow = await asyncio.to_thread(self.connection.get_workflow, payload.get("workflowRunId") or payload["workflowId"])
             source_task = await asyncio.to_thread(self.connection.get_task, source_workflow["task_id"])
             history = await asyncio.to_thread(self.connection.get_workflow_history, payload.get("workflowRunId") or payload["workflowId"])
-            replay = WorkflowReplay(history, await self._read_command_owners(history))
+            replay = WorkflowReplay(history, await self._read_command_owners(history), started_at=source_task.get("created_at"))
             handlers = WorkflowHandlers(replay)
             await self._emit(task["id"], "started", kind, f"started {kind} {name}", {"workflowType": workflow_type})
             try:
@@ -286,6 +286,7 @@ class Agent:
             sleep=lambda ms, scope: self._replay_timer_for_query(replay, ms) if query_mode else self._execute_timer_command(task, replay, ms, scope),
             condition=lambda predicate, timeout_ms, scope: self._replay_condition_for_query(predicate) if query_mode else self._execute_condition_command(task, replay, predicate, timeout_ms, scope),
             cancellation_requested=replay.is_cancellation_requested,
+            now=replay.now,
             set_handler=lambda kind, name, handler: handlers.set_handler(kind, name, handler),
             emit=lambda event: self._emit(task["id"], event.get("kind") or "progress", event.get("stage"), event.get("message"), event.get("details")) if not query_mode else _noop_emit(),
         )
@@ -336,6 +337,7 @@ class Agent:
         self._throw_if_cancelled(replay, cancellation_scope)
         if started and started.get("task_id"):
             if replay.is_timer_fired(started):
+                replay.observe_timer_fired(started)
                 return
             raise WorkflowBlocked("waiting for timer", cancellation_scope)
         payload = workflow_task.get("payload") or {}
@@ -426,6 +428,7 @@ class Agent:
             raise WorkflowQueryReady("workflow cancelled")
         if not started or not started.get("task_id") or not replay.is_timer_fired(started):
             raise WorkflowQueryReady("waiting for timer")
+        replay.observe_timer_fired(started)
 
     async def _replay_child_for_query(self, replay: WorkflowReplay, name: str) -> Any:
         if replay.is_cancellation_requested():

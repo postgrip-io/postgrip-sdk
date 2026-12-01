@@ -8,6 +8,14 @@ nav_order: 7
 
 ## Unreleased
 
+- `workflow.Context.Now()` returns logical time from durable history instead
+  of the wall time when each workflow task ran. It starts at the workflow's
+  `WorkflowExecutionStarted` event, or the workflow task's creation time, and
+  advances to the time of each consumed command, resolved timer fire, applied
+  update boundary and observed cancellation, in UTC milliseconds. Redelivering
+  the same history yields the same values and commands. A new timer's
+  `fireAt` is still wall time plus its duration.
+
 - `SandboxClient.WaitUntilRunning` reads a `failed` sandbox at the current
   generation, as readiness already was and as the TypeScript client does: a
   `failed` left over from the previous generation, as right after `Start` on a

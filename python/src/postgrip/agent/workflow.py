@@ -52,6 +52,8 @@ class _WorkflowRuntime:
     cancellation_requested: Callable[[], bool]
     set_handler: Callable[[str, str, Callable[..., Any]], None]
     emit: Callable[[dict[str, Any]], Awaitable[None]]
+    # The replay's logical clock; None means no start time is recorded.
+    now: Callable[[], datetime | None] = lambda: None
 
 
 class ContinueAsNewCommand(Exception):
@@ -142,8 +144,15 @@ def info() -> WorkflowInfo:
 
 
 def now() -> datetime:
-    _current_runtime()
-    return datetime.now(timezone.utc)
+    """The workflow's logical time, derived from durable history.
+
+    It starts at the workflow's start and advances to the times of the history
+    events replay consumes, so every replay of the same history observes the
+    same values. Without any recorded start time it is ``datetime.min`` in UTC.
+    """
+    runtime = _current_runtime()
+    value = runtime.now()
+    return value if value is not None else datetime.min.replace(tzinfo=timezone.utc)
 
 
 async def sleep(delay: float | int | timedelta) -> None:

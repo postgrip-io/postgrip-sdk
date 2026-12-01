@@ -81,7 +81,6 @@ func TestSleepSchedulesAndSuspendsWhenHistoryExhausted(t *testing.T) {
 		queue:      "default",
 		taskID:     "wf-task",
 		workflowID: "wf-1",
-		now:        time.Now().UTC(),
 		replay:     replay.New(nil, nil),
 	}
 	err := wfctx.Sleep(2 * time.Second)
@@ -462,7 +461,6 @@ func newReplayCtx(t *testing.T, history []client.WorkflowHistoryEvent) *workflow
 		queue:      "default",
 		taskID:     "wf-task",
 		workflowID: "wf-1",
-		now:        time.Now().UTC(),
 		replay:     replay.New(history, nil),
 	}
 }

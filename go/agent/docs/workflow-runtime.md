@@ -48,6 +48,21 @@ When the body returns `Suspended`, the worker calls `BlockTask` on the runtime s
 {: .important }
 > **Workflow bodies must be deterministic.** Because the body re-runs on every redelivery, anything that varies between runs — calling `time.Now()` directly, reading wall-clock-driven random IDs, iterating a map and using order to schedule commands — will eventually produce a `WorkflowDeterminismViolation`. Use `ctx.Now()` for time, deterministic IDs for any per-step identifiers, and stable iteration order (e.g. sort keys) when looping.
 
+## Workflow time
+
+`ctx.Now()` returns logical time derived from durable history, not wall time.
+It starts at the workflow's `WorkflowExecutionStarted` event (or, when history
+has none, the workflow task's creation time) and moves forward, never back,
+to the recorded time of each command the replay consumes, each fired timer the
+workflow resolves, each update boundary applied and the cancellation request
+once observed. An update recorded before a timer's fire applies first, at its
+own time. Values are UTC, truncated to whole milliseconds, so every replay of
+the same history observes the same time at the same point and takes the same
+time-dependent branch. Activity and child outcomes and signals do not move it:
+after them it still shows the latest consumed event. A new timer's deadline is
+scheduled from wall time. Workflows that need the current wall time call an
+activity.
+
 ## Activities
 
 Activities are the right place for non-deterministic work: HTTP calls, database queries, anything that touches the outside world or wall-clock state.
