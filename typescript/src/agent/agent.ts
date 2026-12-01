@@ -264,6 +264,7 @@ export class Agent {
         finished_at: new Date().toISOString(),
       };
       await this.emit(task.id, 'completed', 'workflow', `completed workflow ${workflowType}`);
+      if (lease.aborted) return;
       await this.connection.completeTask(task.id, this.identity, result).catch(ignoreTerminalTaskMutation);
     } catch (thrown) {
       if (lease.aborted) return;
@@ -289,11 +290,12 @@ export class Agent {
         return;
       }
       if (err instanceof ContinueAsNewCommand) {
-        await this.completeWorkflowAsContinued(task, err, startedAt);
+        await this.completeWorkflowAsContinued(task, err, startedAt, lease);
         return;
       }
       if (err instanceof CancelledFailure) {
         await this.emit(task.id, 'failed', 'workflow', err.message).catch(() => undefined);
+        if (lease.aborted) return;
         await this.connection.failTask(task.id, this.identity, err.message, {
           message: err.message,
           failure: failureInfoFromError(err),
@@ -304,6 +306,7 @@ export class Agent {
       }
       const message = err instanceof Error ? err.message : String(err);
       await this.emit(task.id, 'failed', 'workflow', message).catch(() => undefined);
+      if (lease.aborted) return;
       await this.connection.failTask(task.id, this.identity, message, {
         failure: failureInfoFromError(err),
         started_at: startedAt,
@@ -384,6 +387,7 @@ export class Agent {
       const value = await Promise.resolve(handler(...(payload.args ?? [])));
       if (lease.aborted) return;
       await this.emit(task.id, 'completed', kind, `completed ${kind} ${name}`);
+      if (lease.aborted) return;
       await this.connection.completeTask(task.id, this.identity, {
         value,
         message: `${kind} completed`,
@@ -394,6 +398,7 @@ export class Agent {
       if (lease.aborted) return;
       const message = err instanceof Error ? err.message : String(err);
       await this.emit(task.id, 'failed', kind, message).catch(() => undefined);
+      if (lease.aborted) return;
       await this.connection.failTask(task.id, this.identity, message, {
         failure: failureInfoFromError(err),
         started_at: startedAt,
@@ -402,7 +407,13 @@ export class Agent {
     }
   }
 
-  private async completeWorkflowAsContinued(task: Task<WorkflowPayload>, command: ContinueAsNewCommand, startedAt: string): Promise<void> {
+  private async completeWorkflowAsContinued(
+    task: Task<WorkflowPayload>,
+    command: ContinueAsNewCommand,
+    startedAt: string,
+    lease: AbortSignal,
+  ): Promise<void> {
+    if (lease.aborted) return;
     const currentWorkflowId = task.payload?.workflowId ?? task.id;
     const nextWorkflowId = command.options.workflowId ?? `${currentWorkflowId}-continue-${crypto.randomUUID()}`;
     const taskQueue = command.options.taskQueue ?? task.queue;
@@ -421,11 +432,13 @@ export class Agent {
       },
       lease_timeout_seconds: command.options.leaseTimeoutSeconds,
     });
+    if (lease.aborted) return;
     await this.emit(task.id, 'completed', 'workflow', `continued workflow as new ${command.workflowType}`, {
       workflowType: command.workflowType,
       workflowId: nextWorkflowId,
       taskQueue,
     });
+    if (lease.aborted) return;
     await this.connection.completeTask(task.id, this.identity, {
       message: 'workflow continued as new',
       continue_as_new: {
@@ -602,6 +615,8 @@ export class Agent {
             }
           },
           emit: async (event) => {
+            // Output after a lost lease belongs to no task this Agent owns.
+            if (lease.signal.aborted) return;
             await this.connection.appendTaskEvent(task.id, this.identity, event);
           },
         }, () => Promise.resolve(activity(...(task.payload?.args ?? [])))),
@@ -610,6 +625,7 @@ export class Agent {
       );
       if (lease.signal.aborted) return;
       await this.emit(task.id, 'completed', 'activity', `completed activity ${activityType}`);
+      if (lease.signal.aborted) return;
       await this.connection.completeTask(task.id, this.identity, {
         value,
         message: 'activity completed',
@@ -620,6 +636,7 @@ export class Agent {
       if (lease.signal.aborted) return;
       const message = err instanceof Error ? err.message : String(err);
       await this.emit(task.id, 'failed', 'activity', message).catch(() => undefined);
+      if (lease.signal.aborted) return;
       await this.connection.failTask(task.id, this.identity, message, {
         failure: failureInfoFromError(err),
         started_at: startedAt,

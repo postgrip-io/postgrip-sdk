@@ -40,8 +40,13 @@ command, completion, failure, block or continuation for it.
   lets the current owner mutate an expired lease until it is leased again, so
   a local deadline would stop work the server still accepts.
 - The signal comes from either the renewal loop or an activity's own
-  `heartbeat()` answered that way. After it, `heartbeat()` raises
-  `CancelledFailure` locally without a request.
+  `heartbeat()` answered that way (including one run from a background task),
+  and both paths cancel the work the same way. After it, `heartbeat()` raises
+  `CancelledFailure` locally without a request, and activity output (stdout,
+  stderr, milestones) is dropped without a request.
+- Ownership is checked immediately before every report request, not only on
+  entry to a reporting branch, so a loss observed while an earlier report
+  (such as the completed event) is pending stops the next one.
 - TypeScript: the renewal wrapper owns a per-invocation `AbortController`.
   Activities read it as `ActivityInfo.cancellationSignal` (an additive field).
   The per-replay command scheduler and the workflow `emit` callback reject

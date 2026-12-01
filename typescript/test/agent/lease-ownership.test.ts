@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../src/agent/agent.js';
-import { activityInfo, heartbeat } from '../../src/agent/activity.js';
+import { activityInfo, heartbeat, milestone as activityMilestone, stdout } from '../../src/agent/activity.js';
 import type { Connection } from '../../src/agent/connection.js';
 import { AgentAPIError, CancelledFailure } from '../../src/agent/errors.js';
 import type { Task } from '../../src/agent/types.js';
@@ -142,6 +142,55 @@ describe('TypeScript Agent lease ownership', () => {
     expect(connection.heartbeatTask).toHaveBeenCalledOnce();
     expect(connection.enqueueTask).not.toHaveBeenCalled();
     expect(connection.blockTask).not.toHaveBeenCalled();
+    expect(connection.completeTask).not.toHaveBeenCalled();
+    expect(connection.failTask).not.toHaveBeenCalled();
+  });
+
+  it('sends no activity output once the lease is lost', async () => {
+    const connection = lostLeaseConnection();
+    const agent = await Agent.create({
+      connection: connection as unknown as Connection,
+      taskQueue: 'default',
+      workflows: {},
+      activities: {
+        async work(): Promise<string> {
+          await waitFor(WORK_MS, activityInfo().cancellationSignal);
+          await stdout('cleaning up\n');
+          await activityMilestone('cleanup');
+          return 'done';
+        },
+      },
+    });
+
+    await execute(agent, task());
+
+    const kinds = connection.appendTaskEvent.mock.calls.map((call) => (call as unknown[])[2] as { kind: string });
+    expect(kinds.map((event) => event.kind)).toEqual(['started']);
+  });
+
+  it('does not complete after a lease lost while the completed event is in flight', async () => {
+    const connection = lostLeaseConnection();
+    connection.appendTaskEvent.mockImplementation(async (...args: unknown[]) => {
+      const event = args[2] as { kind: string };
+      // The renewal at 500 ms is answered while this event is pending.
+      if (event.kind === 'completed') await waitFor(650);
+      return { id: 'event-1' };
+    });
+    const agent = await Agent.create({
+      connection: connection as unknown as Connection,
+      taskQueue: 'default',
+      workflows: {},
+      activities: {
+        async work(): Promise<string> {
+          await waitFor(400);
+          return 'done';
+        },
+      },
+    });
+
+    await execute(agent, task());
+
+    expect(connection.heartbeatTask).toHaveBeenCalledOnce();
     expect(connection.completeTask).not.toHaveBeenCalled();
     expect(connection.failTask).not.toHaveBeenCalled();
   });

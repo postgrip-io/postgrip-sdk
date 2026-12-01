@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import unittest
 
 from postgrip.agent import Agent, CancelledFailure, Connection, activity, workflow
@@ -50,6 +51,15 @@ class LostLeaseConnection(Connection):
     def block_task(self, task_id: str, agent_id: str, reason: str | None = None) -> dict:
         self.blocked.append(task_id)
         return {"id": task_id, "state": "blocked"}
+
+
+class SlowCompletedEventConnection(LostLeaseConnection):
+    """Holds the completed event past the 0.5 s renewal, which loses the lease."""
+
+    def append_task_event(self, task_id: str, agent_id: str, event: dict) -> dict:
+        if event.get("kind") == "completed":
+            time.sleep(0.65)
+        return super().append_task_event(task_id, agent_id, event)
 
 
 def leased_task(task_type: str, payload: dict, task_id: str = "task-1") -> dict:
@@ -142,6 +152,70 @@ class LeaseOwnershipTests(unittest.TestCase):
         self.assertEqual(connection.heartbeats, ["workflow-task-1"])
         self.assertEqual(connection.enqueued, [])
         self.assertEqual(connection.blocked, [])
+        self.assertEqual(connection.completed, [])
+        self.assertEqual(connection.failed, [])
+
+    def test_sends_no_activity_output_once_the_lease_is_lost(self) -> None:
+        connection = LostLeaseConnection()
+
+        @activity.defn(name="work")
+        async def work() -> str:
+            try:
+                await asyncio.sleep(WORK_SECONDS)
+            except asyncio.CancelledError:
+                await activity.stdout("cleaning up\n")
+                await activity.milestone("cleanup")
+                raise
+            return "done"
+
+        agent = Agent(connection=connection, task_queue="default", workflows={}, activities=[work])
+        asyncio.run(agent._execute(leased_task("activity:work", {"activityType": "work", "args": []})))
+
+        self.assertEqual([event.get("kind") for _, event in connection.events], ["started"])
+
+    def test_cancels_activity_work_when_a_background_heartbeat_loses_the_lease(self) -> None:
+        connection = LostLeaseConnection()
+        outcome: dict[str, object] = {}
+
+        @activity.defn(name="work")
+        async def work() -> str:
+            async def beat() -> None:
+                try:
+                    await activity.heartbeat()
+                except CancelledFailure:
+                    outcome["heartbeat_cancelled"] = True
+
+            background = asyncio.create_task(beat())
+            try:
+                await asyncio.sleep(WORK_SECONDS)
+            except asyncio.CancelledError:
+                outcome["cancelled"] = True
+                raise
+            finally:
+                await background
+            outcome["cancelled"] = False
+            return "done"
+
+        agent = Agent(connection=connection, task_queue="default", workflows={}, activities=[work])
+        asyncio.run(agent._execute(leased_task("activity:work", {"activityType": "work", "args": []})))
+
+        self.assertIs(outcome.get("heartbeat_cancelled"), True)
+        self.assertIs(outcome.get("cancelled"), True)
+        self.assertEqual(connection.heartbeats, ["task-1"])
+        self.assertEqual(connection.completed, [])
+
+    def test_does_not_complete_after_a_lease_lost_while_the_completed_event_is_in_flight(self) -> None:
+        connection = SlowCompletedEventConnection()
+
+        @activity.defn(name="work")
+        async def work() -> str:
+            await asyncio.sleep(0.4)
+            return "done"
+
+        agent = Agent(connection=connection, task_queue="default", workflows={}, activities=[work])
+        asyncio.run(agent._execute(leased_task("activity:work", {"activityType": "work", "args": []})))
+
+        self.assertEqual(connection.heartbeats, ["task-1"])
         self.assertEqual(connection.completed, [])
         self.assertEqual(connection.failed, [])
 

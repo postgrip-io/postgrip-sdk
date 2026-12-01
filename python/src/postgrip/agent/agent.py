@@ -25,6 +25,13 @@ class _TaskLease:
     def __init__(self, task_id: str):
         self.task_id = task_id
         self.lost = False
+        self.work: asyncio.Future[Any] | None = None
+
+    def lose(self) -> None:
+        """Record that PostGrip no longer leases the task to this Agent and cancel its work."""
+        self.lost = True
+        if self.work is not None and not self.work.done():
+            self.work.cancel()
 
 
 class _LeaseLost(RuntimeError):
@@ -496,10 +503,13 @@ class Agent:
                 })
             except Exception as exc:
                 if lease is not None and is_terminal_task_mutation(exc):
-                    lease.lost = True
+                    lease.lose()
                 raise
 
         async def emit(event: dict[str, Any]) -> None:
+            # Output after a lost lease belongs to no task this Agent owns.
+            if _lease_lost():
+                return
             await asyncio.to_thread(self.connection.append_task_event, task["id"], self.identity, event)
 
         runtime = activity._ActivityRuntime(task_id=task["id"], activity_type=activity_type, heartbeat=heartbeat, emit=emit)
@@ -558,6 +568,7 @@ class Agent:
             work = asyncio.ensure_future(fn())
         finally:
             _current_lease.reset(token)
+        lease.work = work
 
         async def renew_loop() -> None:
             while not stopped.is_set() and not lease.lost:
@@ -576,8 +587,7 @@ class Agent:
                     })
                 except Exception as exc:
                     if is_terminal_task_mutation(exc):
-                        lease.lost = True
-                        work.cancel()
+                        lease.lose()
                         return
 
         renew_task = asyncio.create_task(renew_loop())
