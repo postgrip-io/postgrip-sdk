@@ -24,15 +24,9 @@ import {
 } from '@postgrip/sdk/agent';
 import { loadExampleEnv } from './env';
 import { exitWithExampleError } from './errors';
+import { RUNTIME_COMMAND, RUNTIME_IMAGE, runtimeArgs, runtimeSourceEnv } from './runtime';
 
 loadExampleEnv(import.meta.url);
-
-const DEFAULT_RUNTIME_IMAGE = 'oven/bun:1';
-const DEFAULT_RUNTIME_COMMAND = 'sh';
-const DEFAULT_RUNTIME_ARGS = [
-  '-lc',
-  'apt-get update >/dev/null && apt-get install -y git >/dev/null && git clone --depth 1 https://github.com/postgrip-io/postgrip-sdks.git /tmp/postgrip-sdks && cd /tmp/postgrip-sdks/typescript && bun install --frozen-lockfile && bun run build && bun run example/greeting.ts',
-];
 
 const activities = {
   async greet(name: string): Promise<string> {
@@ -112,15 +106,15 @@ async function submitManagedRuntime(): Promise<void> {
   const client = new Client({ connection });
   const args = readStringArrayJSON('SDK_EXAMPLE_RUNTIME_ARGS_JSON')
     ?? readStringArrayJSON('POSTGRIP_EXAMPLE_RUNTIME_ARGS_JSON')
-    ?? DEFAULT_RUNTIME_ARGS;
+    ?? runtimeArgs('greeting');
   const queue = process.env.SDK_EXAMPLE_RUNTIME_QUEUE ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_QUEUE ?? 'default';
   const runtimeQueue = process.env.SDK_EXAMPLE_RUNTIME_CHILD_QUEUE ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_CHILD_QUEUE ?? `postgrip-greeting-${crypto.randomUUID().slice(0, 8)}`;
   const pullPolicy = (process.env.SDK_EXAMPLE_RUNTIME_PULL_POLICY ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_PULL_POLICY) as 'always' | 'missing' | 'never' | undefined;
   const task = await client.task.workflowRuntime({
     queue,
     runtimeQueue,
-    image: process.env.SDK_EXAMPLE_RUNTIME_IMAGE ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_IMAGE ?? DEFAULT_RUNTIME_IMAGE,
-    command: process.env.SDK_EXAMPLE_RUNTIME_COMMAND ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_COMMAND ?? DEFAULT_RUNTIME_COMMAND,
+    image: process.env.SDK_EXAMPLE_RUNTIME_IMAGE ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_IMAGE ?? RUNTIME_IMAGE,
+    command: process.env.SDK_EXAMPLE_RUNTIME_COMMAND ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_COMMAND ?? RUNTIME_COMMAND,
     args,
     working_dir: process.env.SDK_EXAMPLE_RUNTIME_WORKING_DIR ?? process.env.POSTGRIP_EXAMPLE_RUNTIME_WORKING_DIR,
     pull_policy: pullPolicy,
@@ -128,6 +122,7 @@ async function submitManagedRuntime(): Promise<void> {
     leaseTimeoutSeconds: 30,
     env: {
       SDK_EXAMPLE_GREETING_NAME: process.env.SDK_EXAMPLE_GREETING_NAME ?? 'PostGrip',
+      ...runtimeSourceEnv(),
     },
   });
   console.log(`submitted managed workflow runtime task=${task.id} queue=${queue} runtimeQueue=${runtimeQueue}`);

@@ -48,9 +48,17 @@ as an explicit override. Leave it unset/absent; the SDK connection then reads
 `POSTGRIP_TOKEN`. This is launcher compatibility, not a separate supported
 management credential. See the [authentication owner](../../docs/authentication.md).
 
-These launchers use their own pinned runtime image/command defaults; they do
-not automatically execute the source in your checkout on the remote host.
-Review the launcher's `SDK_EXAMPLE_RUNTIME_IMAGE`, `SDK_EXAMPLE_RUNTIME_COMMAND`
-and `SDK_EXAMPLE_RUNTIME_ARGS_JSON` overrides before using a disposable pool.
-These documentation checks
-do not establish that the default live launcher succeeds.
+The launcher's runtime defaults live in `example/runtime.ts`: a digest-qualified
+image and one SDK commit (`SDK_EXAMPLE_RUNTIME_REF`) whose GitHub archive the
+runtime checks against `SDK_EXAMPLE_RUNTIME_ARCHIVE_SHA256` before unpacking.
+Dependencies install from the lockfile at that commit. The runtime runs that commit's example, not the
+source in your checkout. To run another commit, set both variables: a full
+commit hash and the SHA-256 of
+`https://github.com/postgrip-io/postgrip-sdk/archive/<commit>.tar.gz`.
+The task environment holds only `SDK_EXAMPLE_*` settings; the host Agent
+injects the delegated runtime session, and no management token reaches the
+runtime. `SDK_EXAMPLE_RUNTIME_IMAGE`, `SDK_EXAMPLE_RUNTIME_COMMAND` and
+`SDK_EXAMPLE_RUNTIME_ARGS_JSON` replace these defaults; pin a replacement image
+by digest. See the [design](../../docs/design/example-runtime-pinning-20261201.md).
+These documentation checks do not establish that the default live launcher
+succeeds.
