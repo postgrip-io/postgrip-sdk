@@ -3,6 +3,7 @@ import { DeterminismError, ownershipCandidates, WorkflowReplay, type CommandOwne
 import { runInActivityRuntime } from './activity.js';
 import { Connection } from './connection.js';
 import {
+  AgentAPIError,
   ApplicationFailure,
   CancelledFailure,
   HistoryLimitError,
@@ -412,6 +413,14 @@ export class Agent {
     }
   }
 
+  /**
+   * Enqueues the successor, then completes the current task as continued. The
+   * two requests are not atomic. A redelivery or retry of the current task
+   * resends the same successor request under a key derived from the task ID,
+   * so the server answers the first successor instead of starting another.
+   * A resend outside that key's scope meets the workflow-ID reuse check
+   * instead; a derived successor ID then adopts the run it names.
+   */
   private async completeWorkflowAsContinued(
     task: Task<WorkflowPayload>,
     command: ContinueAsNewCommand,
@@ -420,7 +429,8 @@ export class Agent {
   ): Promise<void> {
     if (lease.aborted) return;
     const currentWorkflowId = task.payload?.workflowId ?? task.id;
-    const nextWorkflowId = command.options.workflowId ?? `${currentWorkflowId}-continue-${crypto.randomUUID()}`;
+    const idempotencyKey = await continuationIdempotencyKey(task.id);
+    const nextWorkflowId = command.options.workflowId ?? idempotencyKey;
     const taskQueue = command.options.taskQueue ?? task.queue;
     const nextTask = await this.connection.enqueueTask<WorkflowPayload>({
       type: `workflow:${command.workflowType}`,
@@ -436,6 +446,9 @@ export class Agent {
         args: command.args,
       },
       lease_timeout_seconds: command.options.leaseTimeoutSeconds,
+    }, { idempotencyKey }).catch(async (error: unknown) => {
+      if (command.options.workflowId != null) throw error;
+      return this.adoptContinuation(error, nextWorkflowId, command.workflowType, task.namespace);
     });
     if (lease.aborted) return;
     await this.emit(task.id, 'completed', 'workflow', `continued workflow as new ${command.workflowType}`, {
@@ -455,6 +468,30 @@ export class Agent {
       started_at: startedAt,
       finished_at: new Date().toISOString(),
     }).catch(ignoreTerminalTaskMutation);
+  }
+
+  /**
+   * Recovers the successor an earlier attempt of this task enqueued when a
+   * resend falls outside the key's idempotency scope (another Agent identity,
+   * or after the server's retention) and the server refuses the derived
+   * successor workflow ID as an existing run with 409 `CONFLICT`. Only the
+   * derived ID is adopted: it names this task's successor and nothing else.
+   * Any other outcome rethrows `enqueueError`, leaving the task for redelivery.
+   */
+  private async adoptContinuation(
+    enqueueError: unknown,
+    workflowId: string,
+    workflowType: string,
+    namespace: string,
+  ): Promise<{ id: string }> {
+    if (!(enqueueError instanceof AgentAPIError) || enqueueError.status !== 409 || enqueueError.code !== 'CONFLICT') {
+      throw enqueueError;
+    }
+    const existing = await this.connection.getWorkflow(workflowId).catch(() => undefined);
+    if (!existing || existing.id !== workflowId || existing.type !== workflowType || existing.namespace !== namespace || !existing.task_id) {
+      throw enqueueError;
+    }
+    return { id: existing.task_id };
   }
 
   private async executeActivityCommand(
@@ -955,6 +992,16 @@ function failureInfoFromError(err: unknown): FailureInfo {
     message: String(err),
     type: 'Error',
   };
+}
+
+/**
+ * The continue-as-new enqueue key and default successor workflow ID for one
+ * workflow task: `continue-` and the SHA-256 hex digest of its task ID, as in
+ * every SDK. It is stable across redeliveries of that task.
+ */
+async function continuationIdempotencyKey(taskId: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(taskId)));
+  return `continue-${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function determinismViolation(message: string): ApplicationFailure {

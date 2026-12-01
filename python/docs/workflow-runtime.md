@@ -230,7 +230,7 @@ The Agent renews each task's lease while it runs. When PostGrip answers a renewa
 
 ## ContinueAsNew
 
-Long-running workflows accumulate history. Eventually that history gets big enough to slow down replay. The fix is `workflow.continue_as_new`: end the current run and atomically schedule a new run with a fresh history.
+Long-running workflows accumulate history. Eventually that history gets big enough to slow down replay. The fix is `workflow.continue_as_new`: schedule a new run with a fresh history, then end the current run.
 
 ```python
 @workflow.run
@@ -243,7 +243,7 @@ async def run(self, counter: int = 0) -> int:
     return counter
 ```
 
-`workflow.continue_as_new(...)` raises a sentinel exception that the agent translates to a runtime-service ContinueAsNewResult on completion. Don't catch it — let it propagate out.
+`workflow.continue_as_new(...)` raises a sentinel exception that the agent translates to a runtime-service ContinueAsNewResult on completion. Don't catch it — let it propagate out. The agent enqueues the successor, then completes the current task with a reference to it. These are two requests, not an atomic transaction: the successor can start before the old completion is persisted, and a failed request leaves the old task for lease expiry and redelivery. The successor is sent with an `Idempotency-Key` of `continue-` and the SHA-256 hex digest of the current task ID; an omitted workflow ID uses that same value, so a redelivery or retry resends an identical request and the server answers the first successor. The server keeps a key for 24 hours and scopes it to the sending Agent credential and its namespace/queue allowlists. Outside that scope, such as a redelivery to a runtime with another Agent identity, the server's workflow-ID reuse check answers `409 CONFLICT` for the derived successor ID while its run exists, and the agent adopts that run as the successor. An explicit successor workflow ID is never adopted: that conflict leaves the current task for redelivery. Under the default reuse policy a successor that already failed can be started again.
 
 ## What happens on agent crash
 

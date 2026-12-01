@@ -115,8 +115,12 @@ through their generated low-level clients. The Agent's task send
 (`enqueueTask`), signal and signal-with-start take an optional key
 (`x-postgrip-idempotency: optional`): without one every request runs and is
 sent once; with one a resend answers the stored result, and every language
-checks the key before sending. No SDK generates a key, for either kind of
-operation: only a key the caller persisted survives a restart. Service
+checks the key before sending. No SDK generates a key for a caller's
+operation, of either kind: only a key the caller persisted survives a restart.
+The one SDK-derived key is internal to the managed workflow runtime: it sends a
+continue-as-new successor with `continue-` and the SHA-256 hex digest of the
+workflow task ID, so a redelivered task resends the same request and key (see
+each language's workflow runtime guide). Service
 administration writes may
 additionally require the current `If-Match` value; Service in every language
 forwards `If-Match` only on operations whose contract declares it.

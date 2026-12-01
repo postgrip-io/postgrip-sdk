@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 import contextvars
+import hashlib
 import inspect
 import os
 import threading
@@ -14,7 +15,7 @@ from typing import Any, Awaitable, Callable, Iterable
 from . import activity, workflow
 from ._replay import DeterminismError, WorkflowReplay, ownership_candidates
 from .client import Client, Connection
-from .errors import ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
+from .errors import AgentAPIError, ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
 
 WORKFLOW_RUNTIME_TASK_TYPES = ["workflow:", "activity:", "query:", "update:"]
 
@@ -525,13 +526,23 @@ class Agent:
         return await coro
 
     async def _complete_workflow_as_continued(self, task: dict[str, Any], command: workflow.ContinueAsNewCommand, started_at: str) -> None:
+        """Enqueue the successor, then complete the current task as continued.
+
+        The two requests are not atomic. A redelivery or retry of the current
+        task resends the same successor request under a key derived from the
+        task ID, so the server answers the first successor instead of starting
+        another. A resend outside that key's scope meets the workflow-ID reuse
+        check instead; a derived successor ID then adopts the run it names.
+        """
         if _lease_lost():
             return
         payload = task.get("payload") or {}
         current_workflow_id = payload.get("workflowId") or task["id"]
-        next_workflow_id = command.options.get("workflow_id") or command.options.get("workflowId") or f"{current_workflow_id}-continue-{uuid.uuid4()}"
+        idempotency_key = _continuation_idempotency_key(task["id"])
+        explicit_workflow_id = command.options.get("workflow_id") or command.options.get("workflowId")
+        next_workflow_id = explicit_workflow_id or idempotency_key
         task_queue = command.options.get("task_queue") or command.options.get("taskQueue") or task["queue"]
-        next_task = await asyncio.to_thread(self.connection.enqueue_task, {
+        request = {
             "type": f"workflow:{command.workflow_type}",
             "queue": task_queue,
             "namespace": task["namespace"],
@@ -545,7 +556,13 @@ class Agent:
                 "args": list(command.args),
             },
             "lease_timeout_seconds": command.options.get("lease_timeout_seconds") or command.options.get("leaseTimeoutSeconds"),
-        })
+        }
+        try:
+            next_task = await asyncio.to_thread(self.connection.enqueue_task, request, idempotency_key=idempotency_key)
+        except AgentAPIError as exc:
+            if explicit_workflow_id:
+                raise
+            next_task = await self._adopt_continuation(exc, next_workflow_id, command.workflow_type, task["namespace"])
         await self._complete_task(task, {
             "message": "workflow continued as new",
             "continue_as_new": {
@@ -557,6 +574,31 @@ class Agent:
             "started_at": started_at,
             "finished_at": _now(),
         })
+
+    async def _adopt_continuation(self, enqueue_error: AgentAPIError, workflow_id: str, workflow_type: str, namespace: str) -> dict[str, Any]:
+        """Recover the successor an earlier attempt of this task enqueued.
+
+        A resend outside the key's idempotency scope (another Agent identity, or
+        after the server's retention) meets the server's workflow-ID reuse
+        check, which refuses the derived successor ID as an existing run with
+        409 ``CONFLICT``. Only the derived ID is adopted: it names this task's
+        successor and nothing else. Any other outcome re-raises
+        ``enqueue_error``, leaving the task for redelivery.
+        """
+        if enqueue_error.status != 409 or enqueue_error.code != "CONFLICT":
+            raise enqueue_error
+        try:
+            existing = await asyncio.to_thread(self.connection.get_workflow, workflow_id)
+        except Exception:
+            raise enqueue_error from None
+        if (
+            existing.get("id") != workflow_id
+            or existing.get("type") != workflow_type
+            or existing.get("namespace") != namespace
+            or not existing.get("task_id")
+        ):
+            raise enqueue_error
+        return {"id": existing["task_id"]}
 
     async def _with_lease_renewal(self, task: dict[str, Any], fn: Callable[[], Awaitable[None]]) -> None:
         """Run ``fn`` while renewing the task's lease.
@@ -907,6 +949,13 @@ def _child_workflow_id_from_event(event: dict[str, Any]) -> str | None:
 def _child_run_id_from_event(event: dict[str, Any]) -> str | None:
     value = (event.get("attributes") or {}).get("child_run_id")
     return value if isinstance(value, str) else None
+
+
+def _continuation_idempotency_key(task_id: str) -> str:
+    """The continue-as-new enqueue key and default successor workflow ID for one
+    workflow task: ``continue-`` and the SHA-256 hex digest of its task ID, as
+    in every SDK. It is stable across redeliveries of that task."""
+    return "continue-" + hashlib.sha256(task_id.encode("utf-8")).hexdigest()
 
 
 def _determinism_violation(message: str) -> ApplicationFailure:

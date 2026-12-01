@@ -243,7 +243,7 @@ The Agent renews each task's lease while it runs. When PostGrip answers a renewa
 
 ## ContinueAsNew
 
-Long-running workflows accumulate history. Eventually that history gets big enough to slow down replay. The fix is `continueAsNew`: end the current run and atomically schedule a new run with a fresh history.
+Long-running workflows accumulate history. Eventually that history gets big enough to slow down replay. The fix is `continueAsNew`: schedule a new run with a fresh history, then end the current run.
 
 ```ts
 import { continueAsNew } from '@postgrip/sdk/agent';
@@ -260,7 +260,7 @@ export async function longRunner(counter = 0): Promise<number> {
 }
 ```
 
-`continueAsNew(...)` throws a `ContinueAsNewCommand` exception that the agent catches and translates into a runtime-service `ContinueAsNewResult`. Don't `try/catch` it — let it propagate out.
+`continueAsNew(...)` throws a `ContinueAsNewCommand` exception that the agent catches and translates into a runtime-service `ContinueAsNewResult`. Don't `try/catch` it — let it propagate out. The agent enqueues the successor, then completes the current task with a reference to it. These are two requests, not an atomic transaction: the successor can start before the old completion is persisted, and a failed request leaves the old task for lease expiry and redelivery. The successor is sent with an `Idempotency-Key` of `continue-` and the SHA-256 hex digest of the current task ID; an omitted workflow ID uses that same value, so a redelivery or retry resends an identical request and the server answers the first successor. The server keeps a key for 24 hours and scopes it to the sending Agent credential and its namespace/queue allowlists. Outside that scope, such as a redelivery to a runtime with another Agent identity, the server's workflow-ID reuse check answers `409 CONFLICT` for the derived successor ID while its run exists, and the agent adopts that run as the successor. An explicit successor workflow ID is never adopted: that conflict leaves the current task for redelivery. Under the default reuse policy a successor that already failed can be started again.
 
 ## What happens on agent crash
 

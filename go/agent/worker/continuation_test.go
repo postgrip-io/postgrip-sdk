@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -98,8 +100,10 @@ func TestContinueAsNewDispatch(t *testing.T) {
 					t.Fatalf("redelivery changed enqueue identity/body: keys=%v requests=%+v", keys, enqueues)
 				}
 			}
-			if keys[0] == "" || len(keys[0]) > 128 {
-				t.Fatalf("invalid idempotency key %q", keys[0])
+			// Every SDK derives the key from the task ID the same way.
+			digest := sha256.Sum256([]byte(task.ID))
+			if want := "continue-" + hex.EncodeToString(digest[:]); keys[0] != want || len(keys[0]) > 128 {
+				t.Fatalf("idempotency key = %q, want %q", keys[0], want)
 			}
 			var payload client.WorkflowPayload
 			if err := json.Unmarshal(enqueues[0].Payload, &payload); err != nil {
