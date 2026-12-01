@@ -1,9 +1,18 @@
 from . import activity, types, workflow
 from .client import Client, Connection, ScheduleClient, TaskClient, WorkflowClient, WorkflowHandle, WorkflowUpdateHandle
-from .errors import AgentAPIError, ApplicationFailure, CancelledFailure, PostGripAgentError, TaskFailedError, TimeoutFailure
+from .errors import (
+    AgentAPIError,
+    ApplicationFailure,
+    CancelledFailure,
+    PostGripAgentError,
+    SandboxOutputLimitError,
+    TaskFailedError,
+    TimeoutFailure,
+)
 from .sandbox import (
     SANDBOX_EXEC_CLOSE_STATUS_BASE,
     SANDBOX_EXEC_CLOSE_STATUS_MAX,
+    SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
     SANDBOX_RELAY_MAX_FRAME_BYTES,
     SandboxClient,
     SandboxSession,
@@ -153,9 +162,11 @@ __all__ = [
     "RetryPolicy",
     "SANDBOX_EXEC_CLOSE_STATUS_BASE",
     "SANDBOX_EXEC_CLOSE_STATUS_MAX",
+    "SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES",
     "SANDBOX_RELAY_MAX_FRAME_BYTES",
     "Sandbox",
     "SandboxClient",
+    "SandboxOutputLimitError",
     "SandboxSession",
     "SandboxBackend",
     "SandboxCreateRequest",

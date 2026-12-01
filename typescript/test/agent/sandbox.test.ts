@@ -3,14 +3,17 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { Client } from '../../src/agent/client.js';
 import { Connection } from '../../src/agent/connection.js';
+import { SandboxOutputLimitError } from '../../src/agent/errors.js';
 import {
   SANDBOX_EXEC_CLOSE_STATUS_BASE,
+  SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
   SANDBOX_RELAY_MAX_FRAME_BYTES,
   SandboxSession,
   sandboxExecExitCode,
   sandboxRelayUrl,
 } from '../../src/agent/sandbox.js';
 import type { Sandbox } from '../../src/agent/types.js';
+import type { WebSocket as RelaySocket } from 'ws';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -36,6 +39,60 @@ async function sandboxClient(
   // assert on the sandbox requests alone.
   fetchImpl.mockClear();
   return { client: new Client({ connection }), fetchImpl };
+}
+
+interface FakeExecRelay {
+  readonly baseUrl: string;
+  /** Resolves with the close code the relay observed once the client hangs up. */
+  readonly clientClosed: Promise<number>;
+  /** Total output bytes the relay managed to send before the client closed. */
+  sent(): number;
+  stop(): Promise<void>;
+}
+
+/**
+ * A loopback relay standing in for a command that, after stdin EOF, writes
+ * `chunkBytes` chunks until `limitBytes` or the client closes, then optionally
+ * exits 0.
+ */
+async function fakeExecRelay(chunkBytes: number, limitBytes = Infinity, exitWhenDone = false): Promise<FakeExecRelay> {
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => relay.once('listening', resolve));
+  const port = (relay.address() as AddressInfo).port;
+  let sent = 0;
+  let resolveClosed: (code: number) => void = () => {};
+  const clientClosed = new Promise<number>((resolve) => {
+    resolveClosed = resolve;
+  });
+  relay.once('connection', (socket: RelaySocket) => {
+    socket.on('close', (code) => resolveClosed(code));
+    const chunk = Buffer.alloc(chunkBytes, 0x61);
+    const pump = (): void => {
+      if (socket.readyState !== socket.OPEN) return;
+      if (sent >= limitBytes) {
+        if (exitWhenDone) socket.close(SANDBOX_EXEC_CLOSE_STATUS_BASE);
+        return;
+      }
+      const next = Math.min(chunkBytes, limitBytes - sent);
+      socket.send(next === chunkBytes ? chunk : chunk.subarray(0, next));
+      sent += next;
+      setImmediate(pump);
+    };
+    // Start on the stdin-EOF message, as the exec test above does, so output
+    // begins once the client is reading.
+    socket.on('message', (data: Buffer) => {
+      if (data.byteLength === 0) pump();
+    });
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    clientClosed,
+    sent: () => sent,
+    stop: () => new Promise<void>((resolve, reject) => {
+      for (const client of relay.clients) client.terminate();
+      relay.close((error) => (error ? reject(error) : resolve()));
+    }),
+  };
 }
 
 describe('sandbox client', () => {
@@ -356,6 +413,109 @@ describe('sandbox client', () => {
 
     await expect(result).resolves.toMatchObject({ exitCode: 7 });
   });
+
+  it('closes the session and rejects once exec output exceeds maxOutputBytes', async () => {
+    const relay = await fakeExecRelay(4096);
+    try {
+      const { client } = await sandboxClient(
+        () => jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+        true,
+      );
+      const run = client.sandbox.exec('sbx_1', ['yes'], {
+        relayBaseUrl: relay.baseUrl,
+        maxOutputBytes: 10_000,
+      });
+      const error = await run.then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(error).toBeInstanceOf(SandboxOutputLimitError);
+      expect((error as SandboxOutputLimitError).maxOutputBytes).toBe(10_000);
+      expect(String((error as Error).message)).not.toContain('aaaa');
+      // The client hung up rather than waiting for an exit status the command
+      // would never send.
+      await expect(relay.clientClosed).resolves.toBeTypeOf('number');
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  it('applies the default output bound when maxOutputBytes is omitted', async () => {
+    const relay = await fakeExecRelay(SANDBOX_RELAY_MAX_FRAME_BYTES);
+    try {
+      const { client } = await sandboxClient(
+        () => jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+        true,
+      );
+      await expect(
+        client.sandbox.exec('sbx_1', ['yes'], { relayBaseUrl: relay.baseUrl }),
+      ).rejects.toMatchObject({
+        name: 'SandboxOutputLimitError',
+        maxOutputBytes: SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
+      });
+      await relay.clientClosed;
+      expect(SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES).toBe(64 << 20);
+      expect(relay.sent()).toBeGreaterThan(SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES);
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  it('returns output that exactly fills maxOutputBytes', async () => {
+    const relay = await fakeExecRelay(4096, 10_000, true);
+    try {
+      const { client } = await sandboxClient(
+        () => jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+        true,
+      );
+      const result = await client.sandbox.exec('sbx_1', ['yes'], {
+        relayBaseUrl: relay.baseUrl,
+        maxOutputBytes: 10_000,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.output.byteLength).toBe(10_000);
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  it('rejects an invalid maxOutputBytes before creating a remote session', async () => {
+    const { client, fetchImpl } = await sandboxClient(() =>
+      jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+    );
+    for (const maxOutputBytes of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        client.sandbox.exec('sbx_1', ['true'], { maxOutputBytes }),
+      ).rejects.toThrow(/maxOutputBytes must be a non-negative safe integer/);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('fails a Node relay message larger than the relay frame bound', async () => {
+    const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => relay.once('listening', resolve));
+    const port = (relay.address() as AddressInfo).port;
+    relay.once('connection', (socket) => {
+      socket.send(Buffer.alloc(SANDBOX_RELAY_MAX_FRAME_BYTES + 1));
+      socket.close(SANDBOX_EXEC_CLOSE_STATUS_BASE);
+    });
+    try {
+      const { client } = await sandboxClient(
+        () => jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+        true,
+      );
+      const result = await client.sandbox.exec('sbx_1', ['yes'], {
+        relayBaseUrl: `http://127.0.0.1:${port}`,
+      });
+      // The transport failed (1009), so no exit status and no buffered frame.
+      expect(result.exitCode).toBeUndefined();
+      expect(result.output.byteLength).toBe(0);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        relay.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
 });
 
 describe('sandbox relay contract', () => {
@@ -526,6 +686,7 @@ describe('sandbox module ownership', () => {
     expect(Object.keys(sandbox).sort()).toEqual([
       'SANDBOX_EXEC_CLOSE_STATUS_BASE',
       'SANDBOX_EXEC_CLOSE_STATUS_MAX',
+      'SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES',
       'SANDBOX_RELAY_MAX_FRAME_BYTES',
       'SandboxClient',
       'SandboxSession',

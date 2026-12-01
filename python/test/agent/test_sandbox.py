@@ -1,13 +1,17 @@
 import io
 import json
+import sys
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from postgrip.agent import (
     SANDBOX_EXEC_CLOSE_STATUS_BASE,
+    SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES,
     SANDBOX_RELAY_MAX_FRAME_BYTES,
     Client,
     Connection,
+    SandboxOutputLimitError,
     SandboxSession,
     sandbox_exec_exit_code,
     sandbox_is_ready,
@@ -29,6 +33,66 @@ class FakeResponse:
 
     def __exit__(self, *exc):
         return False
+
+
+class _FakeConnectionClosed(Exception):
+    rcvd = None
+
+
+def _fake_websockets_modules(connect=None):
+    """Stand-ins for the optional ``websockets`` package, which the base test
+    install (like CI's wheel install) does not include."""
+    exceptions = types.ModuleType("websockets.exceptions")
+    exceptions.ConnectionClosed = _FakeConnectionClosed
+    client = types.ModuleType("websockets.sync.client")
+    client.ClientConnection = object
+    client.connect = connect
+    uri = types.ModuleType("websockets.uri")
+    uri.parse_uri = lambda url: types.SimpleNamespace(secure=True, host="relay.example.com", port=443)
+    return {
+        "websockets": types.ModuleType("websockets"),
+        "websockets.exceptions": exceptions,
+        "websockets.sync": types.ModuleType("websockets.sync"),
+        "websockets.sync.client": client,
+        "websockets.uri": uri,
+    }
+
+
+class _FakeExecRelaySocket:
+    """A relay socket for a command writing ``chunk_bytes`` chunks until
+    ``limit_bytes`` (forever when ``None``) and then exiting 0."""
+
+    def __init__(self, chunk_bytes, limit_bytes=None):
+        self.chunk = b"a" * chunk_bytes
+        self.limit_bytes = limit_bytes
+        self.sent_bytes = 0
+        self.closed = False
+        self.close_code = None
+
+    def send(self, _data):
+        pass
+
+    def close(self):
+        self.closed = True
+
+    def __iter__(self):
+        while not self.closed:
+            if self.limit_bytes is not None and self.sent_bytes >= self.limit_bytes:
+                self.close_code = SANDBOX_EXEC_CLOSE_STATUS_BASE
+                return
+            chunk = self.chunk
+            if self.limit_bytes is not None:
+                chunk = chunk[: self.limit_bytes - self.sent_bytes]
+            self.sent_bytes += len(chunk)
+            yield chunk
+
+
+def _session_over(socket):
+    session = object.__new__(SandboxSession)
+    session._socket = socket
+    session.exit_code = None
+    session._input_closed = False
+    return session
 
 
 class SandboxClientTests(unittest.TestCase):
@@ -282,6 +346,55 @@ class SandboxClientTests(unittest.TestCase):
         self.assertEqual(session.sent, [b"hello"])
         self.assertTrue(session.input_closed)
         self.assertEqual((code, output), (0, b"cat output"))
+
+    def _exec_over(self, socket, **kwargs):
+        with patch.dict(sys.modules, _fake_websockets_modules()), patch.object(
+            self.client.sandbox, "open_session", return_value=_session_over(socket)
+        ):
+            return self.client.sandbox.exec("sbx_1", ["yes"], **kwargs)
+
+    def test_exec_closes_the_session_once_output_exceeds_max_output_bytes(self):
+        socket = _FakeExecRelaySocket(4096)
+        with self.assertRaises(SandboxOutputLimitError) as caught:
+            self._exec_over(socket, max_output_bytes=10_000)
+        self.assertEqual(caught.exception.max_output_bytes, 10_000)
+        self.assertNotIn("aaaa", str(caught.exception))
+        self.assertTrue(socket.closed)
+        # Reading stopped at the chunk that crossed the bound.
+        self.assertEqual(socket.sent_bytes, 3 * 4096)
+
+    def test_exec_applies_the_default_output_bound(self):
+        socket = _FakeExecRelaySocket(SANDBOX_RELAY_MAX_FRAME_BYTES)
+        with self.assertRaises(SandboxOutputLimitError) as caught:
+            self._exec_over(socket)
+        self.assertEqual(SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES, 64 << 20)
+        self.assertEqual(caught.exception.max_output_bytes, SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES)
+        self.assertTrue(socket.closed)
+        self.assertEqual(socket.sent_bytes, SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES + SANDBOX_RELAY_MAX_FRAME_BYTES)
+
+    def test_exec_returns_output_that_exactly_fills_max_output_bytes(self):
+        socket = _FakeExecRelaySocket(4096, limit_bytes=10_000)
+        code, output = self._exec_over(socket, max_output_bytes=10_000)
+        self.assertEqual((code, len(output)), (0, 10_000))
+
+    def test_exec_rejects_an_invalid_bound_before_opening_a_session(self):
+        open_session = MagicMock()
+        with patch.object(self.client.sandbox, "open_session", open_session):
+            for bound in (-1, 1.5, True, "1024"):
+                with self.assertRaisesRegex(ValueError, "max_output_bytes must be a non-negative integer"):
+                    self.client.sandbox.exec("sbx_1", ["true"], max_output_bytes=bound)
+        open_session.assert_not_called()
+
+    def test_relay_messages_are_bounded_by_the_frame_limit(self):
+        captured = {}
+
+        def connect(url, **kwargs):
+            captured.update(kwargs)
+            return object()
+
+        with patch.dict(sys.modules, _fake_websockets_modules(connect)):
+            SandboxSession("wss://relay.example.com/x", {})
+        self.assertEqual(captured["max_size"], SANDBOX_RELAY_MAX_FRAME_BYTES)
 
 
 class SandboxRelayContractTests(unittest.TestCase):

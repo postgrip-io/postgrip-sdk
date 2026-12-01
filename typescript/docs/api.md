@@ -48,6 +48,7 @@ Public surface re-exported from `@postgrip/sdk/agent`. Customer code should impo
 | `CancelledFailure`                                                         | Runtime cancelled the task.                              |
 | `TimeoutFailure`                                                           | Operation exceeded its deadline.                         |
 | `TaskFailedError`                                                          | Terminal task failure carrying a task ID and message. |
+| `SandboxOutputLimitError`                                                  | `SandboxClient.exec` output exceeded `maxOutputBytes` (default 64 MiB); the session was closed. Carries `maxOutputBytes`. |
 | `PostGripAgentError`                                                       | Base class for the structured workflow/activity failure types. |
 | `AgentAPIError`                                                            | Failed Agent HTTP exchange: `status`, `code`, `requestId`, `details`, untrusted `responseBody`; text excludes server content. |
 

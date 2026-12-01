@@ -37,6 +37,22 @@ class TimeoutFailure(PostGripAgentError):
     pass
 
 
+class SandboxOutputLimitError(PostGripAgentError):
+    """``SandboxClient.exec`` collected more output than ``max_output_bytes``.
+
+    The SDK stops collecting, closes the session and discards the partial
+    output; the command's exit status is not reported. Stream large output
+    with :meth:`SandboxClient.open_session` instead. The text names only the
+    bound, never output content.
+    """
+
+    def __init__(self, max_output_bytes: int):
+        super().__init__(
+            f"postgrip-agent: sandbox exec output exceeded {max_output_bytes} bytes; the session was closed"
+        )
+        self.max_output_bytes = max_output_bytes
+
+
 @dataclass(frozen=True, repr=False)
 class AgentAPIError(PostGripAPIError, RuntimeError):
     """A failed Agent HTTP exchange.

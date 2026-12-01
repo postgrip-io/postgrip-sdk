@@ -17,6 +17,15 @@
   each other. A scope now applies only to the branch that enters it and to
   tasks started inside it.
 
+- `SandboxClient.exec` bounds the output it collects. Its new
+  `max_output_bytes` argument defaults to
+  `SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES` (64 MiB). More output closes the
+  session and raises `SandboxOutputLimitError`, which carries the bound; the
+  partial output and exit status are discarded. Use `open_session` to stream
+  larger output. Sandbox sessions also refuse a relay message larger than
+  `SANDBOX_RELAY_MAX_FRAME_BYTES` instead of buffering it, ending the session
+  without an exit status.
+
 - `wait_until_running` reads a `failed` sandbox at the current generation, as
   readiness already was and as the TypeScript client does: a `failed` left
   over from the previous generation, as right after `start` on a failed

@@ -41,7 +41,10 @@ class SandboxSession:
         self._socket = connect(
             url,
             additional_headers=headers,
-            max_size=None,
+            # The relay forwards whole frames no larger than its frame bound.
+            # Hold websockets to the same bound instead of buffering a message
+            # of any size: a larger one fails the session (close 1009).
+            max_size=SANDBOX_RELAY_MAX_FRAME_BYTES,
             create_connection=_same_origin_websocket_connection_factory(
                 url, ClientConnection, parse_uri
             ),

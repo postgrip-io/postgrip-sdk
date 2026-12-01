@@ -1,4 +1,4 @@
-import { sandboxExecExitCode, sandboxInputBytes } from './_sandbox_relay.js';
+import { SANDBOX_RELAY_MAX_FRAME_BYTES, sandboxExecExitCode, sandboxInputBytes } from './_sandbox_relay.js';
 
 export interface SandboxWebSocketConnectOptions {
   /** Connection-level headers, including the management Authorization header. */
@@ -159,8 +159,12 @@ export async function resolveSandboxWebSocketFactory(
   // WebSocket exists (Node 22+), otherwise token-authenticated relays fail.
   if (typeof process !== 'undefined' && process.versions?.node) {
     const { WebSocket: NodeWebSocket } = await import('ws');
+    // The relay forwards whole frames no larger than its frame bound. Hold
+    // ws to the same bound instead of its 100 MiB default, so one oversized
+    // message fails the session (close 1009) before it is buffered.
     return (url, connectOptions) => new NodeWebSocket(url, {
       headers: { ...connectOptions.headers },
+      maxPayload: SANDBOX_RELAY_MAX_FRAME_BYTES,
     }) as unknown as WebSocket;
   }
 

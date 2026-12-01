@@ -66,6 +66,23 @@ export class TaskFailedError extends PostGripAgentError {
 }
 
 /**
+ * `SandboxClient.exec` collected more output than its `maxOutputBytes` bound.
+ *
+ * The SDK stops collecting, closes the session and discards the partial
+ * output; the command's exit status is not reported. Stream large output with
+ * `openSession` instead. The text names only the bound, never output content.
+ */
+export class SandboxOutputLimitError extends PostGripAgentError {
+  readonly maxOutputBytes: number;
+
+  constructor(maxOutputBytes: number) {
+    super(`postgrip-agent: sandbox exec output exceeded ${maxOutputBytes} bytes; the session was closed`);
+    this.name = 'SandboxOutputLimitError';
+    this.maxOutputBytes = maxOutputBytes;
+  }
+}
+
+/**
  * A failed Agent HTTP exchange. Its text names only the method, route and
  * status, never server content; the envelope fields and the raw body are
  * available for explicit inspection.

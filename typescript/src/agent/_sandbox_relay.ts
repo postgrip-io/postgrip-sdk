@@ -12,6 +12,21 @@ import {
 export const SANDBOX_RELAY_MAX_FRAME_BYTES = 1 << 20;
 
 /**
+ * Default bound on the output `SandboxClient.exec` collects in memory. Output
+ * past it rejects with `SandboxOutputLimitError` and closes the session.
+ */
+export const SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES = 64 << 20;
+
+/** Validates an exec output bound, applying the default when it is omitted. */
+export function sandboxExecMaxOutputBytes(maxOutputBytes: number | undefined): number {
+  if (maxOutputBytes === undefined) return SANDBOX_EXEC_DEFAULT_MAX_OUTPUT_BYTES;
+  if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) {
+    throw new Error('postgrip-agent: sandbox exec maxOutputBytes must be a non-negative safe integer');
+  }
+  return maxOutputBytes;
+}
+
+/**
  * Exec exit codes arrive as the WebSocket close status, `4000 + code`. A close
  * outside this range is a transport failure, not a process exit.
  */

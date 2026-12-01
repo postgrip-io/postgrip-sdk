@@ -56,6 +56,7 @@ linked below is the complete inventory.
 | `CancelledFailure`                                                         | Runtime cancelled the task.                              |
 | `TimeoutFailure`                                                           | Operation exceeded its deadline.                         |
 | `TaskFailedError`                                                          | Terminal task failure carrying a task ID and message. |
+| `SandboxOutputLimitError`                                                  | `SandboxClient.exec` output exceeded `max_output_bytes` (default 64 MiB); the session was closed. Carries `max_output_bytes`. |
 | `PostGripAgentError`                                                       | Base class for the structured workflow/activity failure types. |
 | `AgentAPIError`                                                            | Failed Agent HTTP exchange (also a `RuntimeError`): `status`, `code`, `request_id`, `details`, untrusted `response_body`; text excludes server content. |
 
