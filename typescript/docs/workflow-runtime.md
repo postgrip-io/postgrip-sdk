@@ -105,6 +105,10 @@ The runtime service handles retries based on the proxy's `retry` option. From th
 
 If an activity throws an `new ApplicationFailure("permanent failure", { nonRetryable: true })`, the runtime skips retries. Use that pattern for permanent errors (validation, "not found", etc.).
 
+### Published error text
+
+When an activity, workflow, query or update throws, the agent publishes the error's message as the `failed` task event message, the task's fail reason, the failure message and, for cancellation, the result message; a block reason is published as well. It first sanitizes that text: control characters become spaces, recognized credentials (`Bearer`/`Basic` credentials, `token=`/`password:`-style values, private key blocks and PostGrip tokens) become `[REDACTED]`, and the text is cut to 2048 code points ending in `... [truncated]`. The thrown error, the failure type and its details are unchanged. The [sanitization design](https://github.com/postgrip-io/postgrip-sdk/blob/main/docs/design/task-error-sanitization-20261201.md) owns the exact rules, which every SDK language shares. It is not a secret scanner: keep other secrets out of error messages.
+
 ## Timers
 
 `sleep(ms)` is **not** `setTimeout`. It enqueues a durable timer task with the runtime service:

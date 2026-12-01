@@ -14,6 +14,8 @@ from typing import Any, Awaitable, Callable, Iterable
 
 from . import activity, workflow
 from ._replay import DeterminismError, WorkflowReplay, ownership_candidates
+from ._task_error import failure_info as failure_info  # noqa: F401 - kept importable from this module
+from ._task_error import sanitize_task_error_text, task_failure_report
 from .client import Client, Connection
 from .errors import AgentAPIError, ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
 
@@ -170,7 +172,7 @@ class Agent:
         if task_type.startswith("activity:"):
             await self._with_lease_renewal(task, lambda: self._execute_activity_task(task))
             return
-        await self._fail_task(task, f"task type {task_type} is not supported by the Python agent", ApplicationFailure.non_retryable_failure(f"task type {task_type} is not supported by the Python agent", "UnsupportedTaskType", task_type))
+        await self._fail_task(task, ApplicationFailure.non_retryable_failure(f"task type {task_type} is not supported by the Python agent", "UnsupportedTaskType", task_type))
 
     async def _execute_workflow_family_task(self, task: dict[str, Any]) -> None:
         if task["type"].startswith("query:"):
@@ -226,8 +228,8 @@ class Agent:
         except workflow.ContinueAsNewCommand as exc:
             await self._complete_workflow_as_continued(task, exc, started_at)
         except Exception as exc:
-            await self._emit(task["id"], "failed", "workflow", str(exc))
-            await self._fail_task(task, str(exc), exc, started_at=started_at)
+            await self._emit(task["id"], "failed", "workflow", sanitize_task_error_text(str(exc)))
+            await self._fail_task(task, exc, started_at=started_at)
 
     async def _execute_query_task(self, task: dict[str, Any]) -> None:
         await self._execute_handler_task(task, "query")
@@ -285,7 +287,7 @@ class Agent:
                 "finished_at": _now(),
             })
         except Exception as exc:
-            await self._fail_task(task, str(exc), exc, started_at=started_at)
+            await self._fail_task(task, exc, started_at=started_at)
 
     async def _execute_activity_task(self, task: dict[str, Any]) -> None:
         started_at = _now()
@@ -305,8 +307,8 @@ class Agent:
                 "finished_at": _now(),
             })
         except Exception as exc:
-            await self._emit(task["id"], "failed", "activity", str(exc))
-            await self._fail_task(task, str(exc), exc, started_at=started_at)
+            await self._emit(task["id"], "failed", "activity", sanitize_task_error_text(str(exc)))
+            await self._fail_task(task, exc, started_at=started_at)
 
     async def _run_workflow(self, target: Callable[..., Any] | type, task: dict[str, Any], payload: dict[str, Any], replay: WorkflowReplay, handlers: "WorkflowHandlers", *, query_mode: bool = False) -> Any:
         workflow.validate_workflow_sandbox(target)
@@ -669,21 +671,24 @@ class Agent:
                 raise
 
     async def _block_task(self, task: dict[str, Any], reason: str) -> None:
+        """Block a task with a sanitized reason. Every block path goes through it."""
         if _lease_lost():
             return
         try:
-            await asyncio.to_thread(self.connection.block_task, task["id"], self.identity, reason)
+            await asyncio.to_thread(self.connection.block_task, task["id"], self.identity, sanitize_task_error_text(reason))
         except Exception as exc:
             if not is_terminal_task_mutation(exc):
                 raise
 
-    async def _fail_task(self, task: dict[str, Any], message: str, exc: Exception, *, started_at: str | None = None) -> None:
+    async def _fail_task(self, task: dict[str, Any], exc: Exception, *, started_at: str | None = None) -> None:
+        """Fail a task with its sanitized error text. Every fail path goes through it."""
         if _lease_lost():
             return
+        message, failure = task_failure_report(exc)
         try:
             await asyncio.to_thread(self.connection.fail_task, task["id"], self.identity, message, {
                 "message": message,
-                "failure": failure_info(exc),
+                "failure": failure,
                 "started_at": started_at or _now(),
                 "finished_at": _now(),
             })
@@ -873,19 +878,6 @@ def _replay_command(step: Callable[[], Any]) -> Any:
         return step()
     except DeterminismError as exc:
         raise _determinism_violation(str(exc)) from None
-
-
-def failure_info(exc: Exception) -> dict[str, Any]:
-    if isinstance(exc, ApplicationFailure):
-        return {
-            "message": str(exc),
-            "type": exc.type,
-            "non_retryable": exc.non_retryable,
-            "details": exc.details,
-        }
-    if isinstance(exc, CancelledFailure):
-        return {"message": str(exc), "type": "CancelledFailure", "non_retryable": True}
-    return {"message": str(exc), "type": exc.__class__.__name__}
 
 
 def heartbeat_interval(lease_timeout_seconds: float) -> float:

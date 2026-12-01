@@ -1,5 +1,6 @@
 import { activityTimeoutMs, leaseRenewalIntervalMs } from './_lease.js';
 import { DeterminismError, ownershipCandidates, WorkflowReplay, type CommandOwners } from './_replay.js';
+import { sanitizeTaskErrorText, taskFailureReport } from './_task_error.js';
 import { runInActivityRuntime } from './activity.js';
 import { Connection } from './connection.js';
 import {
@@ -15,7 +16,6 @@ import type {
   ActivityInvocationPayload,
   ActivityOptions,
   ActivityRegistry,
-  FailureInfo,
   ChildWorkflowOptions,
   Task,
   TaskResult,
@@ -290,29 +290,29 @@ export class Agent {
         err = new CancelledFailure(replay.cancellationReason());
       }
       if (err instanceof WorkflowBlocked) {
-        await this.connection.blockTask(task.id, this.identity, err.message).catch(ignoreTerminalTaskMutation);
+        await this.connection.blockTask(task.id, this.identity, sanitizeTaskErrorText(err.message)).catch(ignoreTerminalTaskMutation);
         return;
       }
       if (err instanceof ContinueAsNewCommand) {
         await this.completeWorkflowAsContinued(task, err, startedAt, lease);
         return;
       }
+      const { message, failure } = taskFailureReport(err);
       if (err instanceof CancelledFailure) {
-        await this.emit(task.id, 'failed', 'workflow', err.message).catch(() => undefined);
+        await this.emit(task.id, 'failed', 'workflow', message).catch(() => undefined);
         if (lease.aborted) return;
-        await this.connection.failTask(task.id, this.identity, err.message, {
-          message: err.message,
-          failure: failureInfoFromError(err),
+        await this.connection.failTask(task.id, this.identity, message, {
+          message,
+          failure,
           started_at: startedAt,
           finished_at: new Date().toISOString(),
         }).catch(ignoreTerminalTaskMutation);
         return;
       }
-      const message = err instanceof Error ? err.message : String(err);
       await this.emit(task.id, 'failed', 'workflow', message).catch(() => undefined);
       if (lease.aborted) return;
       await this.connection.failTask(task.id, this.identity, message, {
-        failure: failureInfoFromError(err),
+        failure,
         started_at: startedAt,
         finished_at: new Date().toISOString(),
       }).catch(ignoreTerminalTaskMutation);
@@ -402,11 +402,11 @@ export class Agent {
       }).catch(ignoreTerminalTaskMutation);
     } catch (err) {
       if (lease.aborted) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const { message, failure } = taskFailureReport(err);
       await this.emit(task.id, 'failed', kind, message).catch(() => undefined);
       if (lease.aborted) return;
       await this.connection.failTask(task.id, this.identity, message, {
-        failure: failureInfoFromError(err),
+        failure,
         started_at: startedAt,
         finished_at: new Date().toISOString(),
       }).catch(ignoreTerminalTaskMutation);
@@ -677,11 +677,11 @@ export class Agent {
       }).catch(ignoreTerminalTaskMutation);
     } catch (err) {
       if (lease.signal.aborted) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const { message, failure } = taskFailureReport(err);
       await this.emit(task.id, 'failed', 'activity', message).catch(() => undefined);
       if (lease.signal.aborted) return;
       await this.connection.failTask(task.id, this.identity, message, {
-        failure: failureInfoFromError(err),
+        failure,
         started_at: startedAt,
         finished_at: new Date().toISOString(),
       }).catch(ignoreTerminalTaskMutation);
@@ -964,34 +964,6 @@ function childWorkflowIdFromEvent(event: WorkflowHistoryEvent): string | undefin
 function childWorkflowRunIdFromEvent(event: WorkflowHistoryEvent): string | undefined {
   const childWorkflowRunId = event.attributes?.child_run_id;
   return typeof childWorkflowRunId === 'string' ? childWorkflowRunId : undefined;
-}
-
-function failureInfoFromError(err: unknown): FailureInfo {
-  if (err instanceof ApplicationFailure) {
-    return {
-      message: err.message,
-      type: err.type,
-      non_retryable: err.nonRetryable,
-      details: err.details,
-    };
-  }
-  if (err instanceof CancelledFailure) {
-    return {
-      message: err.message,
-      type: 'CancelledFailure',
-      non_retryable: true,
-    };
-  }
-  if (err instanceof Error) {
-    return {
-      message: err.message,
-      type: err.name || 'Error',
-    };
-  }
-  return {
-    message: String(err),
-    type: 'Error',
-  };
 }
 
 /**

@@ -16,6 +16,11 @@ nav_order: 7
   the same history yields the same values and commands. A new timer's
   `fireAt` is still wall time plus its duration.
 
+- The worker sanitizes the error text it publishes for a failed or blocked
+  task: control characters become spaces, recognized credentials become
+  `[REDACTED]`, and the text is bounded to 2048 code points. The rules are
+  shared by every SDK language.
+
 - `SandboxClient.WaitUntilRunning` reads a `failed` sandbox at the current
   generation, as readiness already was and as the TypeScript client does: a
   `failed` left over from the previous generation, as right after `Start` on a

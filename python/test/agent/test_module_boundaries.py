@@ -68,6 +68,10 @@ class AgentModuleBoundariesTest(unittest.TestCase):
         self.assertIn("_history.iter_task_events(self, task_id, self._history_limits)", connection)
         self.assertIn("_history.iter_workflow_history(self, workflow_id_or_run_id, self._history_limits)", connection)
 
+    def test_task_error_sanitization_has_no_transport_or_orchestration_dependency(self) -> None:
+        imported = _imported_modules(AGENT / "_task_error.py")
+        self.assertEqual(imported - {"__future__", "re", "typing", ".errors"}, set(), imported)
+
     def test_client_keeps_every_name_it_previously_provided(self) -> None:
         from postgrip.agent import client
 

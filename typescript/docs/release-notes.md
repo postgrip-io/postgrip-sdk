@@ -34,6 +34,11 @@
   default Node relay WebSocket also refuses a message larger than
   `SANDBOX_RELAY_MAX_FRAME_BYTES`, ending the session without an exit status.
 
+- The agent sanitizes the error text it publishes for a failed or blocked
+  task, including `failed` events: control characters become spaces,
+  recognized credentials become `[REDACTED]`, and the text is bounded to 2048
+  code points. The rules are shared by every SDK language.
+
 - Service contract bundle `818e166a…`: the generated `ServiceTarget` type
   gains optional `volumeName` and `imageRef`, which a worker-managed
   database's create set: the volume name, and for PostgreSQL the image. Both
