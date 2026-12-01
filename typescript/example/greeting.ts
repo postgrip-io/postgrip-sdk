@@ -23,6 +23,7 @@ import {
   type WorkflowRegistry,
 } from '@postgrip/sdk/agent';
 import { loadExampleEnv } from './env';
+import { exitWithExampleError } from './errors';
 
 loadExampleEnv(import.meta.url);
 
@@ -103,10 +104,7 @@ async function main(): Promise<void> {
   console.log(`workflow ${workflowId} -> ${JSON.stringify(result)}`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main().catch(exitWithExampleError);
 
 async function submitManagedRuntime(): Promise<void> {
   const baseUrl = process.env.POSTGRIP_AGENT_URL ?? process.env.POSTGRIP_AGENT_LIVE_SERVER_URL ?? 'https://agentorchestrator1.postgrip.io';

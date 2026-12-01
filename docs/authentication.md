@@ -84,7 +84,11 @@ still match. Its text names only the method, route, status and standard status
 text, and Python's repr adds nothing more. The decoded envelope's code, message,
 request ID and details and the original response body (`responseBody`,
 `response_body`) remain available; like Go's fields they are server-provided, so
-review and redact them before logging. A response body that is not valid JSON
+review and redact them before logging. In TypeScript they are enumerable
+properties, so logging the error object itself (`console.error(err)` or
+`util.inspect`) prints them; log the message or chosen fields instead, as the
+[TypeScript examples](https://github.com/postgrip-io/postgrip-sdk/blob/main/typescript/example/errors.ts)
+do. A response body that is not valid JSON
 fails with a message naming the request, without the body. The exported
 `PostGripAgentError` bases cover workflow/activity failure types, not transport
 failures.

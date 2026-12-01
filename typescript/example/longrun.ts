@@ -25,6 +25,7 @@ import {
   type WorkflowRegistry,
 } from '@postgrip/sdk/agent';
 import { loadExampleEnv } from './env';
+import { exitWithExampleError } from './errors';
 
 loadExampleEnv(import.meta.url);
 
@@ -122,10 +123,7 @@ async function main(): Promise<void> {
   })());
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main().catch(exitWithExampleError);
 
 function readPositiveInteger(name: string, fallback: number): number {
   const value = process.env[name];
