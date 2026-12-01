@@ -28,6 +28,11 @@ Optional overrides:
 |:-------------------------------|:-----------------------|
 | `POSTGRIP_AGENT_TASK_QUEUE`    | `typescript-example`   |
 
+A failed run exits non-zero and prints only the error name and message plus
+any `status`, `code`, `method`, `route` and `requestId` (`example/errors.ts`).
+It never prints the untrusted `responseBody`, `details` or cause chain; see
+[authentication](../../docs/authentication.md) for why.
+
 When a PostGrip host agent launches the example as a `workflow.runtime` task,
 it injects delegated session credentials. The SDK does not enroll standalone
 agents.

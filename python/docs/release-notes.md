@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `workflow.CancellationScope` is local to each concurrent branch. An
+  `asyncio.gather` sibling started while another branch was inside
+  `CancellationScope.non_cancellable` inherited that scope, so after
+  cancellation its `workflow.sleep` scheduled a new timer instead of raising
+  `CancelledFailure`, and overlapping scopes that exited out of order removed
+  each other. A scope now applies only to the branch that enters it and to
+  tasks started inside it.
+
 - `wait_until_running` reads a `failed` sandbox at the current generation, as
   readiness already was and as the TypeScript client does: a `failed` left
   over from the previous generation, as right after `start` on a failed

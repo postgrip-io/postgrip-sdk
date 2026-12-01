@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `CancellationScope` is local to each concurrent branch. A `Promise.all`
+  sibling started while another branch was inside
+  `CancellationScope.nonCancellable` inherited that scope, so after
+  cancellation its `sleep` scheduled a new timer instead of raising
+  `CancelledFailure`, and overlapping scopes that exited out of order removed
+  each other. A scope now applies only to the branch that enters it and to
+  branches started inside it.
+
+- The managed `Agent` bounds lease timers. A lease timeout above about 74
+  days made the renewal interval exceed the platform timer limit, which
+  runs such a timer after 1 ms, so the Agent renewed the lease in a tight
+  loop. An activity whose start-to-close timeout exceeded about 24.8 days
+  failed with `TimeoutFailure` after 1 ms. The renewal interval is now a
+  third of the lease within 500 ms and the timer limit, and a longer activity
+  timeout is armed in bounded steps. A one-second lease now renews every
+  500 ms instead of 333 ms, matching Go and Python.
+
 - Service contract bundle `818e166a…`: the generated `ServiceTarget` type
   gains optional `volumeName` and `imageRef`, which a worker-managed
   database's create set: the volume name, and for PostgreSQL the image. Both

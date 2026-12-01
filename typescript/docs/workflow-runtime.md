@@ -101,6 +101,8 @@ export async function myWorkflow(userId: unknown): Promise<string> {
 
 The runtime service handles retries based on the proxy's `retry` option. From the workflow's perspective, the activity call either eventually returns its result or throws the failure that exhausted retries.
 
+`startToCloseTimeoutMs` becomes the activity task's lease timeout, rounded up to whole seconds. While it runs any leased task, the Agent renews the lease every third of its timeout, with the interval kept between 500 ms and 2,147,483,647 ms (the platform timer limit); a task without a positive lease is renewed every 10 seconds. An activity that runs past its whole lease timeout fails with a `TimeoutFailure`, however long that timeout is.
+
 If an activity throws an `new ApplicationFailure("permanent failure", { nonRetryable: true })`, the runtime skips retries. Use that pattern for permanent errors (validation, "not found", etc.).
 
 ## Timers
@@ -204,7 +206,9 @@ Agent. When it finishes, the original cancellation propagates. Ordinary
 suspension also unwinds `finally`, so keep the guard; unconditional cleanup can
 run while a workflow is merely waiting. If concurrent commands suspend and observe cancellation together, cancellation
 wins after their commands are drained, while pending shielded cleanup still
-blocks. Non-cancellable scope suppresses cancellation, not determinism validation. Activities still require idempotency
+blocks. A scope applies to the branch that enters it and to branches started
+inside it; concurrent `Promise.all` siblings started outside it keep their own
+scope. Non-cancellable scope suppresses cancellation, not determinism validation. Activities still require idempotency
 under at-least-once delivery. Query replay remains read-only and stops at the
 cancellation boundary; it does not execute cleanup.
 

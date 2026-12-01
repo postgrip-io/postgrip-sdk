@@ -1,3 +1,4 @@
+import { activityTimeoutMs, leaseRenewalIntervalMs } from './_lease.js';
 import { DeterminismError, ownershipCandidates, WorkflowReplay, type CommandOwners } from './_replay.js';
 import { runInActivityRuntime } from './activity.js';
 import { Connection } from './connection.js';
@@ -225,7 +226,6 @@ export class Agent {
           workflowRunId,
           taskQueue: task.queue,
           workflowType,
-          cancellationScopes: [],
           executeActivity: (name, args, options) => this.executeActivityCommand(task, workflowReplay, name, args, options),
           executeChild: (name, args, options) => this.executeChildWorkflowCommand(task, workflowReplay, name, args, options),
           continueAsNew: (name, args, options) => {
@@ -342,7 +342,6 @@ export class Agent {
           workflowRunId: payload.workflowRunId ?? sourceWorkflow.run_id ?? payload.workflowId,
           taskQueue: sourceWorkflow.queue,
           workflowType: payload.workflowType,
-          cancellationScopes: [],
           continueAsNew: () => {
             throw new WorkflowQueryReady('workflow continued as new');
           },
@@ -587,7 +586,7 @@ export class Agent {
             await this.connection.appendTaskEvent(task.id, this.identity, event);
           },
         }, () => Promise.resolve(activity(...(task.payload?.args ?? [])))),
-        task.lease_timeout_seconds > 0 ? task.lease_timeout_seconds * 1000 : undefined,
+        activityTimeoutMs(task.lease_timeout_seconds),
         `activity ${activityType} timed out`,
       );
       await this.emit(task.id, 'completed', 'activity', `completed activity ${activityType}`);
@@ -728,8 +727,7 @@ export class Agent {
   ): Promise<T> {
     let stopped = false;
     const controller = new AbortController();
-    const leaseTimeoutSeconds = task.lease_timeout_seconds > 0 ? task.lease_timeout_seconds : 30;
-    const intervalMs = Math.max(100, Math.floor((leaseTimeoutSeconds * 1000) / 3));
+    const intervalMs = leaseRenewalIntervalMs(task.lease_timeout_seconds);
     const renew = async () => {
       await this.connection.heartbeatTask(task.id, this.identity, {
         kind: 'heartbeat',

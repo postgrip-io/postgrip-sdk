@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { milestoneEvent } from './_events.js';
+import { setBoundedTimeout } from './_lease.js';
 import { ApplicationFailure } from './errors.js';
 import type {
   ActivityFunction,
@@ -19,7 +20,6 @@ interface WorkflowRuntime {
   workflowRunId: string;
   taskQueue: string;
   workflowType: string;
-  cancellationScopes: CancellationScopeType[];
   executeActivity: (name: string, args: unknown[], options: ActivityOptions) => Promise<unknown>;
   executeChild: (name: string, args: unknown[], options: ChildWorkflowOptions) => Promise<unknown>;
   continueAsNew: (workflowType: string, args: unknown[], options: ContinueAsNewOptions) => never;
@@ -33,7 +33,10 @@ interface WorkflowRuntime {
 }
 
 const workflowRuntimeStorage = new AsyncLocalStorage<WorkflowRuntime>();
-const fallbackCancellationScopeStack: CancellationScopeType[] = [];
+// Each async branch carries its own innermost scope. Promise.all siblings
+// started outside a scope never observe it, and a branch's scope exit cannot
+// remove a sibling's scope; branches started inside a scope inherit it.
+const cancellationScopeStorage = new AsyncLocalStorage<CancellationScopeType>();
 
 export class CancellationScope {
   static async cancellable<R>(fn: () => Promise<R> | R): Promise<R> {
@@ -182,8 +185,9 @@ export function validateWorkflowSandbox(workflow: WorkflowFunction): void {
 }
 
 export async function runInWorkflowRuntime<R>(runtime: WorkflowRuntime, fn: () => Promise<R> | R): Promise<R> {
-  runtime.cancellationScopes = [];
-  return workflowRuntimeStorage.run(runtime, async () => await fn());
+  // A workflow, query or update replay starts in the default scope regardless
+  // of the caller's async context.
+  return workflowRuntimeStorage.run(runtime, () => cancellationScopeStorage.run('cancellable', async () => await fn()));
 }
 
 export class ContinueAsNewCommand extends Error {
@@ -220,23 +224,11 @@ async function executeActivity(name: string, args: unknown[], options: ActivityO
 }
 
 async function runInCancellationScope<R>(scope: CancellationScopeType, fn: () => Promise<R> | R): Promise<R> {
-  const scopes = currentCancellationScopeStack();
-  scopes.push(scope);
-  try {
-    return await fn();
-  } finally {
-    scopes.pop();
-  }
+  return cancellationScopeStorage.run(scope, async () => await fn());
 }
 
 function currentCancellationScope(): CancellationScopeType {
-  const scopes = currentCancellationScopeStack();
-  return scopes[scopes.length - 1] ?? 'cancellable';
-}
-
-function currentCancellationScopeStack(): CancellationScopeType[] {
-  const runtime = workflowRuntimeStorage.getStore();
-  return runtime?.cancellationScopes ?? fallbackCancellationScopeStack;
+  return cancellationScopeStorage.getStore() ?? 'cancellable';
 }
 
 function currentRuntime(): WorkflowRuntime {
@@ -248,16 +240,16 @@ function currentRuntime(): WorkflowRuntime {
 }
 
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number | undefined, message: string): Promise<T> {
-  if (!timeoutMs || timeoutMs <= 0) return promise;
+  if (!timeoutMs || timeoutMs <= 0 || !Number.isFinite(timeoutMs)) return promise;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(ApplicationFailure.create({ message, type: 'TimeoutFailure' })), timeoutMs);
+    const cancelTimer = setBoundedTimeout(() => reject(ApplicationFailure.create({ message, type: 'TimeoutFailure' })), timeoutMs);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        cancelTimer();
         resolve(value);
       },
       (err) => {
-        clearTimeout(timer);
+        cancelTimer();
         reject(err);
       },
     );
