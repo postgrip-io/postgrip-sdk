@@ -46,7 +46,12 @@ command, completion, failure, block or continuation for it.
   stderr, milestones) is dropped without a request.
 - Ownership is checked immediately before every report request, not only on
   entry to a reporting branch, so a loss observed while an earlier report
-  (such as the completed event) is pending stops the next one.
+  (such as the completed event) is pending stops the next one. TypeScript
+  also checks after preparation reads and the started event, so a loss
+  during them never starts customer code; Python's cancellation already
+  interrupts those awaits.
+- Only the first loss notice cancels Python work; a second one (renewal and
+  heartbeat both answered `409`) must not interrupt cleanup the first started.
 - TypeScript: the renewal wrapper owns a per-invocation `AbortController`.
   Activities read it as `ActivityInfo.cancellationSignal` (an additive field).
   The per-replay command scheduler and the workflow `emit` callback reject

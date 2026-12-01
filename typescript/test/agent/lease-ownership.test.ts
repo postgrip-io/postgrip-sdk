@@ -195,6 +195,36 @@ describe('TypeScript Agent lease ownership', () => {
     expect(connection.failTask).not.toHaveBeenCalled();
   });
 
+  it('does not start a workflow whose lease is lost while its history loads', async () => {
+    const connection = lostLeaseConnection();
+    connection.getWorkflowHistory.mockImplementation(async () => {
+      // The renewal at 500 ms is answered while history is loading.
+      await waitFor(650);
+      return [];
+    });
+    const started = vi.fn();
+    const agent = await Agent.create({
+      connection: connection as unknown as Connection,
+      taskQueue: 'default',
+      workflows: {
+        async Example(): Promise<string> {
+          started();
+          return 'done';
+        },
+      },
+    });
+
+    await execute(agent, task({
+      id: 'workflow-task-1',
+      type: 'workflow:Example',
+      payload: { workflowType: 'Example', workflowId: 'workflow-1', runId: 'run-1', args: [] },
+    }));
+
+    expect(started).not.toHaveBeenCalled();
+    expect(connection.appendTaskEvent).not.toHaveBeenCalled();
+    expect(connection.completeTask).not.toHaveBeenCalled();
+  });
+
   it('keeps running and reporting when a renewal fails transiently', async () => {
     const connection = {
       ...lostLeaseConnection(),

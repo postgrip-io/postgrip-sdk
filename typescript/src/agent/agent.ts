@@ -222,7 +222,10 @@ export class Agent {
       replay = workflowReplay;
       this.leases.set(workflowReplay, lease);
       const handlers = new WorkflowHandlers(workflowReplay);
+      // Preparation reads can outlast the lease; never start work it lost.
+      if (lease.aborted) return;
       await this.emit(task.id, 'started', 'workflow', `started workflow ${workflowType}`, { workflowType });
+      if (lease.aborted) return;
       let value: unknown;
       try {
         value = await runInWorkflowRuntime({
@@ -349,7 +352,9 @@ export class Agent {
       const history = await this.workflowHistory(payload.workflowRunId ?? payload.workflowId);
       const replay = new WorkflowReplay(history, await this.readCommandOwners(history));
       const handlers = new WorkflowHandlers(replay);
+      if (lease.aborted) return;
       await this.emit(task.id, 'started', kind, `started ${kind} ${name}`, { workflowType: payload.workflowType });
+      if (lease.aborted) return;
       try {
         await runInWorkflowRuntime({
           workflowId: payload.workflowId,
@@ -596,6 +601,7 @@ export class Agent {
         throw ApplicationFailure.nonRetryable(`activity ${activityType} is not registered`, 'ActivityNotRegistered', activityType);
       }
       await this.emit(task.id, 'started', 'activity', `started activity ${activityType}`, { activityType });
+      if (lease.signal.aborted) return;
       const value = await withTimeout(
         runInActivityRuntime({
           taskId: task.id,

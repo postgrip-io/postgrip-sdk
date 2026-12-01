@@ -219,6 +219,33 @@ class LeaseOwnershipTests(unittest.TestCase):
         self.assertEqual(connection.completed, [])
         self.assertEqual(connection.failed, [])
 
+    def test_a_second_loss_notification_does_not_interrupt_cleanup(self) -> None:
+        from postgrip.agent.agent import _TaskLease
+
+        async def scenario() -> list[str]:
+            steps: list[str] = []
+
+            async def work() -> None:
+                try:
+                    await asyncio.sleep(WORK_SECONDS)
+                except asyncio.CancelledError:
+                    steps.append("cancelled")
+                    await asyncio.sleep(0.05)  # cleanup
+                    steps.append("cleaned up")
+                    raise
+
+            lease = _TaskLease("task-1")
+            lease.work = asyncio.ensure_future(work())
+            await asyncio.sleep(0)
+            lease.lose()  # an activity heartbeat answered 409
+            await asyncio.sleep(0.01)
+            lease.lose()  # the renewal answered 409 during cleanup
+            with self.assertRaises(asyncio.CancelledError):
+                await lease.work
+            return steps
+
+        self.assertEqual(asyncio.run(scenario()), ["cancelled", "cleaned up"])
+
     def test_keeps_running_and_reporting_when_a_renewal_fails_transiently(self) -> None:
         connection = LostLeaseConnection(heartbeat_error=ConnectionResetError("connection reset"))
 

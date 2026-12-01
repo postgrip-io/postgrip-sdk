@@ -28,7 +28,13 @@ class _TaskLease:
         self.work: asyncio.Future[Any] | None = None
 
     def lose(self) -> None:
-        """Record that PostGrip no longer leases the task to this Agent and cancel its work."""
+        """Record that PostGrip no longer leases the task to this Agent and cancel its work.
+
+        Only the first notice cancels, so a later one cannot interrupt cleanup
+        that the first cancellation started.
+        """
+        if self.lost:
+            return
         self.lost = True
         if self.work is not None and not self.work.done():
             self.work.cancel()
