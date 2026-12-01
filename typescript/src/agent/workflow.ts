@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { milestoneEvent } from './_events.js';
+import { setBoundedTimeout } from './_lease.js';
 import { ApplicationFailure } from './errors.js';
 import type {
   ActivityFunction,
@@ -248,16 +249,16 @@ function currentRuntime(): WorkflowRuntime {
 }
 
 export function withTimeout<T>(promise: Promise<T>, timeoutMs: number | undefined, message: string): Promise<T> {
-  if (!timeoutMs || timeoutMs <= 0) return promise;
+  if (!timeoutMs || timeoutMs <= 0 || !Number.isFinite(timeoutMs)) return promise;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(ApplicationFailure.create({ message, type: 'TimeoutFailure' })), timeoutMs);
+    const cancelTimer = setBoundedTimeout(() => reject(ApplicationFailure.create({ message, type: 'TimeoutFailure' })), timeoutMs);
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        cancelTimer();
         resolve(value);
       },
       (err) => {
-        clearTimeout(timer);
+        cancelTimer();
         reject(err);
       },
     );
