@@ -81,7 +81,8 @@ owner checks pass. Each workflow calls the same reusable CI validation before
 building its artifact. Go validates the standalone module before creating its
 release; npm packs and installs all subpaths before trusted publishing; PyPI
 builds, installs, and imports the root plus all three submodules before trusted
-publishing.
+publishing. These jobs use pinned actions and tools, as described in
+[SDK CI](development/testing.md#executable-ci-owners).
 
 The three tags may run independently, but all must use the same value from
 `VERSION`. Plane-specific tags and packages are obsolete and must not be

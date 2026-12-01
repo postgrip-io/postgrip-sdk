@@ -165,7 +165,7 @@ def inspect_typescript() -> dict[str, Any]:
     }
 
 
-def inspect_python() -> dict[str, Any]:
+def inspect_python(*, build_isolation: bool = True) -> dict[str, Any]:
     build_python = Path(os.environ.get("POSTGRIP_RELEASE_PYTHON", sys.executable))
     local_python = ROOT / "python" / ".venv" / "bin" / "python"
     if "POSTGRIP_RELEASE_PYTHON" not in os.environ and local_python.is_file():
@@ -183,6 +183,10 @@ def inspect_python() -> dict[str, Any]:
             command = ["uv", "build", "--wheel", "--out-dir", str(output)]
         else:
             raise ReleaseError("Python artifact inspection requires pip or uv")
+        if not build_isolation:
+            # Build with the backend already installed (CI installs it from a
+            # hash-locked file) instead of resolving an unpinned one.
+            command.append("--no-build-isolation")
         _, build_seconds = run(command, cwd=ROOT / "python")
         wheels = list(output.glob("postgrip-*.whl"))
         if len(wheels) != 1:
@@ -221,10 +225,19 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ecosystem", choices=("all", "go", "typescript", "python"), default="all")
     parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--no-build-isolation",
+        action="store_true",
+        help="build the Python wheel with the installed build backend",
+    )
     args = parser.parse_args()
     try:
         report: dict[str, Any] = {"schemaVersion": 1, **validate_metadata(), "artifacts": {}}
-        inspectors = {"go": inspect_go, "typescript": inspect_typescript, "python": inspect_python}
+        inspectors = {
+            "go": inspect_go,
+            "typescript": inspect_typescript,
+            "python": lambda: inspect_python(build_isolation=not args.no_build_isolation),
+        }
         selected = inspectors if args.ecosystem == "all" else {args.ecosystem: inspectors[args.ecosystem]}
         for ecosystem, inspector in selected.items():
             report["artifacts"][ecosystem] = inspector()

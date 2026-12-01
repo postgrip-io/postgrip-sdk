@@ -27,8 +27,8 @@ jobs:
       run:
         working-directory: python
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Verify coordinated version and tag
@@ -37,20 +37,24 @@ jobs:
           package_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           test "$version" = "$package_version"
           test "$GITHUB_REF_NAME" = "python/v${version}"
-      - run: python -m pip install --upgrade build
-      - run: python -m build
-      - run: python -m pip install dist/postgrip-*.whl
+      - name: Install hash-locked build tooling
+        run: python -m pip install --require-hashes -r ../.github/requirements/build.txt
+      - run: python -m build --no-isolation
+      - name: Install the wheel with hash-locked runtime dependencies
+        run: |
+          python -m pip install --require-hashes -r ../.github/requirements/runtime.txt
+          python -m pip install --no-deps dist/postgrip-*.whl
       - name: Smoke installed root and plane namespaces
         working-directory: /tmp
         run: |
           python -c "from postgrip import PostGrip, AsyncPostGrip; from postgrip.agent.openapi import OPENAPI_CONTRACT_BUNDLE_SHA256 as a; from postgrip.worker.openapi import OPENAPI_CONTRACT_BUNDLE_SHA256 as w; from postgrip.service.openapi import OPENAPI_CONTRACT_BUNDLE_SHA256 as s; assert a == w == s"
       - name: Inspect wheel contents and size
-        run: python ../scripts/check_release_artifacts.py --ecosystem python --report /tmp/python-release-artifact.json
-      - uses: actions/upload-artifact@v4
+        run: python ../scripts/check_release_artifacts.py --ecosystem python --no-build-isolation --report /tmp/python-release-artifact.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-dist
           path: python/dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-release-artifact
           path: /tmp/python-release-artifact.json
@@ -62,11 +66,11 @@ jobs:
       name: pypi
       url: https://pypi.org/project/postgrip/
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: python-dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
       - name: Create Python SDK release
