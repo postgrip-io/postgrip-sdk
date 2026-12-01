@@ -206,7 +206,9 @@ Agent. When it finishes, the original cancellation propagates. Ordinary
 suspension also unwinds `finally`, so keep the guard; unconditional cleanup can
 run while a workflow is merely waiting. If concurrent commands suspend and observe cancellation together, cancellation
 wins after their commands are drained, while pending shielded cleanup still
-blocks. Non-cancellable scope suppresses cancellation, not determinism validation. Activities still require idempotency
+blocks. A scope applies to the branch that enters it and to branches started
+inside it; concurrent `Promise.all` siblings started outside it keep their own
+scope. Non-cancellable scope suppresses cancellation, not determinism validation. Activities still require idempotency
 under at-least-once delivery. Query replay remains read-only and stops at the
 cancellation boundary; it does not execute cleanup.
 
