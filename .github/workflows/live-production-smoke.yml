@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
       - name: Build the unified SDK wheel
         run: |
-          python -m pip install --require-hashes -r .github/requirements/build.txt
+          python -m pip install --require-hashes -r ci/requirements/build.txt
           python -m build --wheel --no-isolation python
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -56,7 +56,7 @@ jobs:
         env:
           WHEEL_DIR: ${{ runner.temp }}/production-smoke-wheel
         run: |
-          python -m pip install --require-hashes -r .github/requirements/runtime.txt
+          python -m pip install --require-hashes -r ci/requirements/runtime.txt
           python -m pip install --no-deps "$WHEEL_DIR"/postgrip-*.whl
       - name: Run hard-coded public read-only smoke allowlist
         # The only step that receives the production token.

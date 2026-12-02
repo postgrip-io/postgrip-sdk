@@ -37,7 +37,7 @@ fixtures and consent described there. No silent skips may stand in for coverage.
 
 Run `python3 scripts/generate_api_docs.py --check` and
 `python3 scripts/check_api_docs.py`. Then install the documentation tools as CI
-does, with `python3 -m pip install --require-hashes -r .github/requirements/docs.txt`,
+does, with `python3 -m pip install --require-hashes -r ci/requirements/docs.txt`,
 and run:
 
 ```sh
@@ -86,7 +86,7 @@ tested with real temporary Git merges in `scripts/test_ci_policy.py`.
 Every workflow pins its dependencies
 ([design](../design/workflow-dependency-pins-20261201.md)). Remote actions use a
 full commit SHA with a `# vX.Y.Z` comment. Python tools install with
-`--require-hashes` from the locks in `.github/requirements/`, and each lock
+`--require-hashes` from the locks in `ci/requirements/`, and each lock
 records the command that regenerates it from its `.in` file. Built wheels
 install with `--no-deps`, and Python builds run without isolation. Global npm
 installs name exact versions. Jobs name a versioned runner image, never a
@@ -98,7 +98,10 @@ Dependabot keeps the pins current
 ([design](../design/workflow-pin-updates-20261201.md)). Each week it proposes
 action updates, rewriting the SHA and its `# vX.Y.Z` comment together. It also
 proposes lock updates, rerunning the `uv pip compile` command recorded in the
-lock's header. Minor and patch updates are grouped, each major update gets its
+lock's header. The locks stay outside `.github/`, because Dependabot refuses
+`uv` pull requests that change files there; `scripts/test_workflow_pins.py`
+enforces this.
+Minor and patch updates are grouped, each major update gets its
 own PR, and a release becomes eligible seven days after publication. Its PRs
 run the full suite and the pin checker; review them like any dependency change.
 Runner labels, runtime versions, Bun, npm and the npm smoke dependency are

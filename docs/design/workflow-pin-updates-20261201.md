@@ -1,14 +1,17 @@
 # Keep workflow pins current
 
-Implements SDK issue #185. Status: implemented; the first Dependabot run
-happens after merge. Follows the
+Implements SDK issue #185. Status: implemented. The `github-actions` entry
+has opened PRs since 2026-12-02. The `uv` entry failed in its first runs, so
+the second slice moved the locks out of `.github/`
+([lock location](#lock-location)); the first Dependabot run after that merge
+is its evidence. Follows the
 [workflow dependency pins design](workflow-dependency-pins-20261201.md), which
 owns the pin forms that `scripts/workflow_pins.py` enforces.
 
 ## Problem and scope
 
 #157 pinned every remote action to a commit SHA with a `# vX.Y.Z` comment, and
-every Python tool to a hash lock in `.github/requirements/`. Nothing moved those
+every Python tool to a hash lock, then in `.github/requirements/`. Nothing moved those
 pins, so they kept missing security releases. On 2026-12-01 the pinned
 `actions/checkout` and `actions/setup-python` were already two majors behind
 (`v4.4.0` against `v7.0.1`, and `v5.6.0` against `v7.1.0`). The issue also
@@ -37,7 +40,7 @@ version.
   the new commit, so `# v4.4.0` becomes `# v7.0.1`. Local `./` workflow calls
   are ignored, which matches the checker. `docker://` references are not
   supported; this repository has none.
-- **`uv`, directory `/.github/requirements`.** The locks are
+- **`uv`, directory `/ci/requirements`.** The locks are
   `uv pip compile --universal --python-version 3.11 --generate-hashes` output.
   The `uv` ecosystem treats a `.txt` with a same-named `.in` as compiled. It
   reruns `uv pip compile -P <name>==<version>` on the `.in` file. It derives
@@ -56,7 +59,7 @@ version.
 ### Dependabot PRs and the checker
 
 A Dependabot PR changes `.github/workflows/*.yml` or
-`.github/requirements/*.{in,txt}`. Neither ends in `.md`, so `ci_policy.py`
+`ci/requirements/*.{in,txt}`. Neither ends in `.md`, so `ci_policy.py`
 selects the full suite, and the `changes` job runs `workflow_pins.py` as it
 does on every PR. `ci.yml` uses no secrets, so CI works with the read-only
 token and no secrets, which is how Dependabot PRs run.
@@ -76,7 +79,7 @@ token and no secrets, which is how Dependabot PRs run.
   --generate-hashes --universal --python-version=3.11 -P setuptools==84.2.1
   build.in`) with the header restored. Both pass `check_lock`, and the header
   is unchanged. That output is byte-identical to the current
-  `.github/requirements/build.txt`.
+  `ci/requirements/build.txt`.
 
 A test also checks that the configuration covers both directories and that
 every lock has the `.in` file and header that the `uv` updater needs.
@@ -92,15 +95,65 @@ every lock has the `.in` file and header that the `uv` updater needs.
 | PyPI publish image | **Pinned through the action.** | `pypa/gh-action-pypi-publish` builds a trampoline action at run time that runs `ghcr.io/pypa/gh-action-pypi-publish:<action ref>`, the image upstream publishes for the pinned commit. A digest is not configurable, and running the image directly would mean reimplementing the trusted-publishing token exchange in a tag-only workflow. Dependabot bumps of the action move the image. |
 | Bun `1.4.0`, npm `11.21.3`, `ws@8.21.3` smoke dependency | **Exact pins, refreshed by hand.** | Dependabot does not read versions inside workflow `with:` inputs or `run:` scripts. Change them in a reviewed PR when the toolchain changes. |
 
+## Lock location
+
+The first `uv` runs after #190 merged (Dependabot Updates runs 46782062621 and
+46782063891, 2026-12-02) failed before opening a PR. Each one found the
+`coverage` 7.15.0 → 7.17.5 update, set `ci.in` to the new pin, and recompiled
+`ci.txt` with `uv pip compile --build-isolation --output-file=ci.txt
+--generate-hashes --universal --python-version=3.11 -P coverage==7.17.5 ci.in`.
+The compile succeeded. The updater then sent the changed files to Dependabot's
+service with `POST /update_jobs/<id>/create_pull_request`, and the service
+answered `400 {"detail":"The request contains invalid or unauthorized
+changes"}`. The updater maps a 400 with that detail to
+`dependency_file_not_supported` (`updater/lib/dependabot/api_client.rb`), so
+the error type does not mean that the files failed to parse. The service is not open source, and
+the response names no file or rule, so the cause comes from the following
+evidence rather than from documentation:
+
+- `pyca/cryptography` runs the `uv` ecosystem on `/` and on
+  `/.github/requirements/`. Its `.github/requirements/` holds a
+  `build-requirements.{in,txt}` pair with the same `uv pip compile --universal
+  --generate-hashes` header as ours. From 2025-12 to 2026-05 Dependabot opened
+  12–17 `dependabot/uv/dot-github/requirements/*` PRs each month; the last one
+  is #14879 on 2026-05-19. Since then it has opened none, while `uv` PRs for
+  `/` continued at 30–64 a month through 2026-11. Its configuration did not
+  change in that period, apart from cooldown exclusions on 2026-07-14.
+- Other repositories show the same cutoff. GitHub search on 2026-12-02 finds
+  71 Dependabot PRs from `dependabot/uv/dot-github/*` branches created in
+  2026-04, the last on 2026-05-21, and none created after it. Two
+  dependabot-core issues (#15237 and #15721) report the same 400 for npm
+  directories under `.github/` that had worked until about 2026-05-18.
+- The service still accepts the same kind of change outside `.github/`. On
+  2026-11-05 `vlasky/gridhour-au` received a `uv` PR for `requirements/dev.txt`.
+  That repository has `{dev,docs,release}.{in,txt}` pairs with our header
+  (`--universal --python-version 3.11 --generate-hashes`). On 2026-12-02
+  `andrewRCr/CineXplorer` received one that changed both `req.dev.in` and
+  `req.dev.txt`. So the service accepts a `dev.txt` lock in a `requirements/`
+  directory, and a change to the `.in` file beside a lock.
+- The rule is not "only `github-actions` may write under `.github/`". On
+  2026-12-01, `pip` ecosystem PRs still changed `.github/requirements/*.txt` in
+  other repositories, for example `thiebes/curved-text` #92. The `pip`
+  ecosystem stays unsuitable for these locks, for the reason given above.
+
+The locks therefore moved to `ci/requirements/`, outside `.github/`, with no
+content change. `ci/` holds CI tool inputs that are not part of an SDK package,
+and the `requirements/` directory name matches the accepted layout above.
+The `uv` entry, every workflow install, `workflow_pins.py` (`LOCK_DIR`, the
+accepted `-r` path and the referenced-lock check), its tests and fixtures, and
+the current guides moved with them. `test_workflow_pins.py` now fails if any
+entry other than `github-actions` targets a directory under `.github/`, or if
+the lock directory is under `.github/`.
+
 ## Manual refresh
 
 To refresh a lock outside the Dependabot schedule, for example for an urgent
 security release, rerun the command recorded in the lock's header from
-`.github/requirements/`, adding `--upgrade-package <name>` (or `--upgrade` for
+`ci/requirements/`, adding `--upgrade-package <name>` (or `--upgrade` for
 all packages):
 
 ```sh
-cd .github/requirements
+cd ci/requirements
 uv pip compile --universal --python-version 3.11 --generate-hashes --upgrade-package <name> docs.in -o docs.txt
 ```
 
@@ -118,9 +171,13 @@ through `git/tags/<sha>`. Write the commit SHA with a `# <tag>` comment.
   stale. Every current pin uses the exact `# vX.Y.Z` form that Dependabot
   rewrites.
 - The Dependabot behavior for `uv pip compile` locks comes from the
-  dependabot-core source and a local run of the same command, not from a
-  Dependabot run in this repository. The first scheduled run after merge is
-  the evidence. If it edits the locks incorrectly, remove the `uv` entry and
-  use the manual refresh above.
+  dependabot-core source, a local run of the same command and the two failed
+  runs in [Lock location](#lock-location). Those runs compiled the lock as described, but no `uv` PR has
+  been created in this repository yet. The first run after the move is the
+  evidence. If it still fails, or edits the locks incorrectly, remove the `uv`
+  entry and use the manual refresh above.
+- The rejection of `uv` changes under `.github/` is inferred from public
+  repositories and dependabot-core issues. GitHub does not document it, and
+  the service's response names no file or rule. It could also change.
 - Dependabot for the SDK packages' own dependencies (Go modules, Bun, Python
   project metadata) is a separate decision and is out of scope.

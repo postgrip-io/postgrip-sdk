@@ -9,7 +9,7 @@ the documentation workflow deploys Pages.
 - A remote `uses:` names a full 40-character commit SHA followed by a
   `# vX.Y.Z` comment; a `docker://` image names an `@sha256:` digest. Local
   `./` references are files in the same commit.
-- `pip install` installs only hash-locked files from .github/requirements
+- `pip install` installs only hash-locked files from ci/requirements
   (`--require-hashes`) or local wheels with `--no-deps`.
 - `python -m build` runs with `--no-isolation`, and Python artifact inspection
   with `--no-build-isolation`, so the backend comes from the hash-locked file.
@@ -36,7 +36,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = Path(".github/workflows")
-LOCK_DIR = Path(".github/requirements")
+LOCK_DIR = Path("ci/requirements")
 
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:(.*)$")
 # Other YAML spellings of a `uses` key, which this scanner refuses to guess at.
@@ -45,7 +45,7 @@ VERSION_COMMENT = re.compile(r"^v?\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?(?:$|\
 REMOTE_PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)?@[0-9a-f]{40}$")
 DOCKER_PINNED = re.compile(r"^docker://[^@\s]+@sha256:[0-9a-f]{64}$")
 
-LOCK_PATH = re.compile(r"(?:^|/)\.github/requirements/[A-Za-z0-9_.-]+\.txt$")
+LOCK_PATH = re.compile(r"(?:^|/)ci/requirements/[A-Za-z0-9_.-]+\.txt$")
 NPM_EXACT = re.compile(
     r"^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*@\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$"
 )
@@ -149,7 +149,7 @@ def check_pip_install(arguments: list[str]) -> list[str]:
         value, following = option_value(arguments, index, ("-r", "--requirement"))
         if following != index:
             if value is None or not LOCK_PATH.search(value):
-                problems.append(f"pip install: requirement file {value!r} is not under .github/requirements/")
+                problems.append(f"pip install: requirement file {value!r} is not under ci/requirements/")
             else:
                 locks.append(value)
             index = following
@@ -304,7 +304,7 @@ def check_repository(root: Path = ROOT) -> list[Finding]:
         text = path.read_text(encoding="utf-8")
         findings.extend(check_workflow(label, text))
         for number, line in logical_lines(text):
-            for reference in re.findall(r"\S*\.github/requirements/[A-Za-z0-9_.-]+\.txt", line):
+            for reference in re.findall(r"\S*ci/requirements/[A-Za-z0-9_.-]+\.txt", line):
                 if not (root / LOCK_DIR / Path(reference).name).is_file():
                     findings.append(Finding(label, number, f"hash lock {reference} does not exist"))
     for path in sorted((root / LOCK_DIR).glob("*.txt")):

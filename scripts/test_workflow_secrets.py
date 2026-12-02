@@ -23,7 +23,7 @@ jobs:
     environment: production
     steps:
       - name: Install
-        run: python -m pip install --require-hashes -r .github/requirements/runtime.txt
+        run: python -m pip install --require-hashes -r ci/requirements/runtime.txt
       - name: Smoke
         env:
           POSTGRIP_TOKEN: {SECRET}
