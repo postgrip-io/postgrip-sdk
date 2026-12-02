@@ -3,8 +3,9 @@
 Implements SDK issue #185. Status: implemented. The `github-actions` entry
 has opened PRs since 2026-12-02. The `uv` entry failed in its first runs, so
 the second slice moved the locks out of `.github/`
-([lock location](#lock-location)); the first Dependabot run after that merge
-is its evidence. Follows the
+([lock location](#lock-location)). The first `uv` run after that move
+(Dependabot Updates run 46801576509, 2026-12-02) succeeded and opened #206,
+which changes only `ci/requirements/ci.in` and `ci.txt`. Follows the
 [workflow dependency pins design](workflow-dependency-pins-20261201.md), which
 owns the pin forms that `scripts/workflow_pins.py` enforces.
 
@@ -172,10 +173,11 @@ through `git/tags/<sha>`. Write the commit SHA with a `# <tag>` comment.
   rewrites.
 - The Dependabot behavior for `uv pip compile` locks comes from the
   dependabot-core source, a local run of the same command and the two failed
-  runs in [Lock location](#lock-location). Those runs compiled the lock as described, but no `uv` PR has
-  been created in this repository yet. The first run after the move is the
-  evidence. If it still fails, or edits the locks incorrectly, remove the `uv`
-  entry and use the manual refresh above.
+  runs in [Lock location](#lock-location). The first run after the move
+  (46801576509) produced #206, which kept the lock header and passed
+  `test_workflow_pins.py` in CI. That is one run, not a guarantee. If a later
+  run fails, or edits the locks incorrectly, remove the `uv` entry and use the
+  manual refresh above.
 - The rejection of `uv` changes under `.github/` is inferred from public
   repositories and dependabot-core issues. GitHub does not document it, and
   the service's response names no file or rule. It could also change.
