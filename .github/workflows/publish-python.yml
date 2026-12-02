@@ -22,7 +22,7 @@ jobs:
 
   build:
     needs: [validate, pre-release-live]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     defaults:
       run:
         working-directory: python
@@ -61,7 +61,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment:
       name: pypi
       url: https://pypi.org/project/postgrip/

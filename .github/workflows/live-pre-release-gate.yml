@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   pre-release-live:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # GitHub's bound for hosted runners; the script stops at 340 minutes, so a
     # long lease wait fails cleanly and a re-run resumes waiting (design D4).
     timeout-minutes: 360

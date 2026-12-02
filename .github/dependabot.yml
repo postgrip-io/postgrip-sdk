@@ -1,0 +1,41 @@
+# Keeps the workflow dependency pins current. The policy and its limits are in
+# docs/design/workflow-pin-updates-20261201.md. Every PR from here runs the
+# full CI suite and scripts/workflow_pins.py.
+version: 2
+updates:
+  # Actions are pinned to a commit SHA with a trailing `# vX.Y.Z` comment.
+  # Dependabot replaces both together. The container images that
+  # jekyll-build-pages and gh-action-pypi-publish run come with their pins.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "chore(deps)"
+  # The hash locks are `uv pip compile --universal --generate-hashes` output.
+  # The uv ecosystem reruns that command from each .in file and keeps the
+  # header. The pip ecosystem would edit the .txt entries one by one instead.
+  - package-ecosystem: "uv"
+    directory: "/.github/requirements"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      workflow-python-tools:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "chore(deps)"

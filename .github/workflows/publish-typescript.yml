@@ -22,7 +22,7 @@ jobs:
 
   publish:
     needs: [validate, pre-release-live]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment:
       name: npm
       url: https://www.npmjs.com/package/@postgrip/sdk

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
-from workflow_pins import ROOT, check_lock, check_repository, check_workflow
+from workflow_pins import LOCK_DIR, ROOT, check_lock, check_repository, check_workflow
 
 
 SHA = "11d5960a326750d5838078e36cf38b85af677262"
@@ -159,6 +160,90 @@ class LockTests(unittest.TestCase):
                      f"build==1.6.1 \\\n    --hash=sha256:short\n", "# only comments\n"):
             with self.subTest(text=text):
                 self.assertTrue(check_lock("lock.txt", text))
+
+
+class RunnerTests(unittest.TestCase):
+    def test_accepts_versioned_runner_images(self) -> None:
+        self.assertEqual(messages("    runs-on: ubuntu-26.04\n"), [])
+        self.assertEqual(messages("        os: [ubuntu-26.04, macos-15]\n"), [])
+
+    def test_rejects_moving_latest_labels_anywhere(self) -> None:
+        for text in ("    runs-on: ubuntu-latest\n", '    runs-on: "windows-latest"\n',
+                     "        os: [ubuntu-26.04, macos-latest]\n",
+                     "    runs-on: ${{ matrix.os || 'ubuntu-latest' }}\n"):
+            with self.subTest(text=text):
+                self.assertEqual(len(messages(text)), 1)
+                self.assertIn("runner image version", messages(text)[0])
+
+    def test_ignores_comment_lines(self) -> None:
+        self.assertEqual(messages("    # was ubuntu-latest\n    runs-on: ubuntu-26.04\n"), [])
+
+
+FIXTURES = ROOT / "test/fixtures/workflow-pins"
+UPDATE_CONFIG = ROOT / ".github/dependabot.yml"
+
+
+class DependabotUpdateTests(unittest.TestCase):
+    """Dependabot's pin updates must pass this checker without manual edits.
+
+    The fixtures are update output in Dependabot's form. In the github-actions
+    pair, Dependabot replaced each SHA with a newer release commit and rewrote
+    the version at the end of its comment. The SHAs are the real
+    actions/checkout v7.0.1 and actions/setup-python v7.1.0 commits. The uv
+    pair is a hash lock with setuptools 84.1.0, then the output of the command
+    Dependabot's uv ecosystem runs, `uv pip compile --output-file=build.txt
+    --generate-hashes --universal --python-version=3.11 -P
+    setuptools==84.2.1 build.in`, with the original header restored as
+    Dependabot does.
+    """
+
+    def read(self, name: str) -> str:
+        return (FIXTURES / name).read_text(encoding="utf-8")
+
+    def test_github_actions_sha_bump_keeps_a_passing_release_comment(self) -> None:
+        before = self.read("dependabot-github-actions.before.yml")
+        after = self.read("dependabot-github-actions.after.yml")
+        self.assertEqual(check_workflow("before.yml", before), [])
+        self.assertEqual(check_workflow("after.yml", after), [])
+        changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines()) if old != new]
+        self.assertEqual(len(before.splitlines()), len(after.splitlines()))
+        self.assertEqual(len(changed), 2)
+        for old, new in changed:
+            # Only the SHA and the comment's version move, in the same line.
+            old_ref, old_comment = old.split(" # ")
+            new_ref, new_comment = new.split(" # ")
+            self.assertEqual(old_ref.split("@")[0], new_ref.split("@")[0])
+            self.assertNotEqual(old_ref, new_ref)
+            self.assertNotEqual(old_comment, new_comment)
+
+    def test_github_actions_bump_without_a_comment_update_is_still_refused(self) -> None:
+        # Dependabot only rewrites a comment that ends with the old version, so
+        # a dropped comment must not pass.
+        after = self.read("dependabot-github-actions.after.yml").replace(" # v7.0.1", "")
+        self.assertIn("comment", check_workflow("after.yml", after)[0].message)
+
+    def test_uv_compile_update_keeps_a_passing_hash_lock(self) -> None:
+        before = self.read("dependabot-uv.before.txt")
+        after = self.read("dependabot-uv.after.txt")
+        self.assertEqual(check_lock("before.txt", before), [])
+        self.assertEqual(check_lock("after.txt", after), [])
+        header = lambda text: [line for line in text.splitlines() if line.startswith("#")][:2]
+        self.assertEqual(header(after), header(before))
+        self.assertIn("--universal --python-version 3.11 --generate-hashes", header(after)[1])
+        self.assertIn("setuptools==84.1.0", before)
+        self.assertIn("setuptools==84.2.1", after)
+
+    def test_update_config_covers_actions_and_the_hash_locks(self) -> None:
+        text = UPDATE_CONFIG.read_text(encoding="utf-8")
+        entries = re.findall(r'package-ecosystem:\s*"([^"]+)"\s*\n\s*directory:\s*"([^"]+)"', text)
+        self.assertIn(("github-actions", "/"), entries)
+        self.assertIn(("uv", "/" + LOCK_DIR.as_posix()), entries)
+        # The pip ecosystem edits uv-compiled entries one at a time.
+        self.assertNotIn("pip", [ecosystem for ecosystem, _ in entries])
+        for lock in (ROOT / LOCK_DIR).glob("*.txt"):
+            with self.subTest(lock=lock.name):
+                self.assertTrue(lock.with_suffix(".in").is_file(), "uv updates a lock from its .in file")
+                self.assertIn("uv pip compile --universal", lock.read_text(encoding="utf-8"))
 
 
 class RepositoryTests(unittest.TestCase):

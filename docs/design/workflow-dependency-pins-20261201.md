@@ -88,6 +88,8 @@ job, so it also runs on Markdown-only PRs. The checker refuses the following:
   `uv pip|tool`, `go install`, `go run …@` and `gem` or `cargo install`.
 - A lock entry that is not `name==version` with `sha256` hashes.
 - A lock file that a workflow references but that does not exist.
+- An `ubuntu-`, `windows-` or `macos-latest` runner label outside a comment line.
+  #185 added this rule ([pin update design](workflow-pin-updates-20261201.md)).
 
 The scanner reads lines and joins shell continuations. It fails closed: an
 installer line that it cannot tokenize is a finding.
@@ -96,17 +98,21 @@ installer line that it cannot tokenize is a finding.
 
 - Hosted runtimes are not pinned. Node `24` and Python `3.12` follow the
   version lines from the pinned setup actions, and setup-python's bundled
-  `pip` is not pinned. The runner image and its preinstalled `gh` CLI are not
-  pinned either.
+  `pip` is not pinned. The runner image's contents and its preinstalled `gh`
+  CLI are not pinned either. Since #185, jobs name the `ubuntu-26.04` label
+  instead of `ubuntu-latest`.
 - Two pinned actions run container images by tag, not by digest.
   `actions/jekyll-build-pages` uses `jekyll-build-pages:v1.0.13`, and the PyPI
-  publish action uses its image tagged with the commit SHA.
+  publish action uses its image tagged with the commit SHA. The
+  [pin update design](workflow-pin-updates-20261201.md) explains why each of
+  these items stays as it is.
 - In the npm smoke test, transitive dependencies of future runtime
   dependencies would still resolve from ranges. `ws` has none.
 - The checker cannot prove that a lock matches its `.in` file, or that a SHA
   still exists upstream. Regenerate locks with the recorded command and verify
   SHAs with the `gh api` lookups above during review.
-- Pins do not update themselves. A Dependabot configuration for
-  `github-actions` and `pip` is a separate decision, as in web.
+- Pins do not update themselves. Issue #185 added a Dependabot configuration
+  for `github-actions` and for the locks through the `uv` ecosystem, not `pip`.
+  The [pin update design](workflow-pin-updates-20261201.md) owns that policy.
 - A hosted run must confirm that the reusable and publishing workflows still
   pass. Tag-triggered publishing cannot run from a PR.

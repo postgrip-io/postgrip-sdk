@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Require immutable action references and pinned tool installs in workflows.
 
-Policy: docs/design/workflow-dependency-pins-20261201.md. Every workflow under
+Policy: docs/design/workflow-dependency-pins-20261201.md; Dependabot keeps the
+pins current (docs/design/workflow-pin-updates-20261201.md). Every workflow under
 .github/workflows is checked, because the publishing workflows call ci.yml and
 the documentation workflow deploys Pages.
 
@@ -17,6 +18,8 @@ the documentation workflow deploys Pages.
 - `bun install` uses `--frozen-lockfile`.
 - Installers with no reviewed pin form here (npx, pipx, uv tool, go install …)
   are refused.
+- GitHub-hosted runner labels name an image version (`ubuntu-26.04`), never a
+  moving `*-latest` label, anywhere in a workflow, including matrix values.
 
 The scanner works on lines and fails closed: an installer line it cannot
 tokenize, or a `uses:` it cannot read, is a finding rather than a pass.
@@ -48,6 +51,9 @@ NPM_EXACT = re.compile(
 )
 LOCK_ENTRY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._-]+\])?==[^\s;\\]+(?:\s*;[^\\]*)?$")
 LOCK_HASH = re.compile(r"--hash=sha256:[0-9a-f]{64}$")
+# GitHub moves these labels to a new OS release. Matched anywhere outside a
+# comment line, so a matrix value or an expression cannot hide one.
+LATEST_RUNNER = re.compile(r"\b(?:ubuntu|windows|macos)-latest\b")
 
 # Words that mark a line worth tokenizing; other lines cannot install anything
 # this policy governs.
@@ -231,6 +237,8 @@ def check_command(command: list[str]) -> list[str]:
 def check_workflow(label: str, text: str) -> list[Finding]:
     findings: list[Finding] = []
     for number, line in logical_lines(text):
+        for runner in LATEST_RUNNER.findall(line):
+            findings.append(Finding(label, number, f"{runner}: name a runner image version, such as ubuntu-26.04"))
         match = USES_LINE.match(line)
         if match:
             value, comment = match.group(1), ""

@@ -16,7 +16,7 @@ jobs:
   # Builds the wheel with no environment and no secrets, so build tooling never
   # runs where the production token is available.
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -38,7 +38,7 @@ jobs:
 
   live:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: sdk-live-production-smoke
     steps:
