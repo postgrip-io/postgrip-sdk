@@ -26,6 +26,8 @@ interface WorkflowRuntime {
   sleep: (ms: number, cancellationScope?: CancellationScopeType) => Promise<void>;
   condition: (predicate: () => boolean, timeoutMs?: number, cancellationScope?: CancellationScopeType) => Promise<boolean>;
   cancellationRequested: () => boolean;
+  /** The replay's logical clock; undefined means no start time is recorded. */
+  now: () => Date | undefined;
   setSignalHandler: (name: string, handler: (...args: unknown[]) => unknown) => void;
   setQueryHandler: (name: string, handler: (...args: unknown[]) => unknown) => void;
   setUpdateHandler: (name: string, handler: (...args: unknown[]) => unknown) => void;
@@ -57,7 +59,20 @@ export interface WorkflowInfo {
   workflowRunId: string;
   taskQueue: string;
   workflowType: string;
+  /**
+   * The workflow's logical time, derived from durable history: a new UTC
+   * `Date` with millisecond precision on each `workflowInfo()` call. It starts
+   * at the workflow's start and advances to the times of the history events
+   * replay consumes, so every replay of the same history observes the same
+   * values. Without any recorded start time it is 0001-01-01T00:00:00.000Z.
+   */
+  now: Date;
 }
+
+// 0001-01-01T00:00:00.000Z, Go's zero time and Python's datetime.min, so every
+// SDK reports the same instant when no start time is recorded. It is a literal
+// because Date.UTC maps years 0-99 to 1900-1999.
+const NO_START_TIME_MS = -62_135_596_800_000;
 
 export function workflowInfo(): WorkflowInfo {
   const runtime = currentRuntime();
@@ -66,6 +81,7 @@ export function workflowInfo(): WorkflowInfo {
     workflowRunId: runtime.workflowRunId,
     taskQueue: runtime.taskQueue,
     workflowType: runtime.workflowType,
+    now: runtime.now() ?? new Date(NO_START_TIME_MS),
   };
 }
 
@@ -166,8 +182,8 @@ export function validateWorkflowSandbox(workflow: WorkflowFunction): void {
   }
   const source = Function.prototype.toString.call(workflow);
   const bannedCalls: Array<[RegExp, string, string]> = [
-    [/\bDate\.now\s*\(/, 'Date.now()', 'use workflowInfo(), workflow time carried in history, or an activity'],
-    [/\bnew\s+Date\s*\(/, 'new Date()', 'use workflowInfo(), workflow time carried in history, or an activity'],
+    [/\bDate\.now\s*\(/, 'Date.now()', 'use workflowInfo().now for workflow time, or an activity for wall time'],
+    [/\bnew\s+Date\s*\(/, 'new Date()', 'use workflowInfo().now for workflow time, or an activity for wall time'],
     [/\bMath\.random\s*\(/, 'Math.random()', 'move randomness into an activity'],
     [/\bcrypto\.randomUUID\s*\(/, 'crypto.randomUUID()', 'generate IDs in the client, options, or an activity'],
     [/\bsetTimeout\s*\(/, 'setTimeout()', 'use sleep() for durable timers'],

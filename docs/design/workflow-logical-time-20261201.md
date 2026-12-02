@@ -2,7 +2,9 @@
 
 Implements SDK issue #166 and the Go and Python part of slice 4 (logical
 clock) of [deterministic workflow replay](workflow-replay-conformance.md).
-Status: implemented with local regression evidence.
+Status: implemented with local regression evidence. TypeScript and the shared
+fixture clock steps are delivered by
+[TypeScript workflow time](typescript-workflow-time-20261201.md).
 
 ## Problem and scope
 
@@ -98,6 +100,7 @@ duration); arguments themselves are not compared.
   values and commands, the task-creation fallback, and replay-model clock
   rules.
 - All fail before the change. Shared JSON fixtures in `test/fixtures/replay/`
-  do not yet carry clock steps, because TypeScript has no clock to run them;
-  they are added with the TypeScript slice. No managed-stage run is part of
-  this slice; local transport fixtures are not live evidence.
+  did not carry clock steps in this slice, because TypeScript had no clock to
+  run them; [TypeScript workflow time](typescript-workflow-time-20261201.md)
+  added them. No managed-stage run is part of this slice; local transport
+  fixtures are not live evidence.
