@@ -70,7 +70,9 @@ the ordinary request timeout.
 
 Python's root `timeout` defaults to 30 seconds and is passed to each plane. A
 Python Agent long poll's timeout is its `wait_seconds` plus 30 seconds when that
-exceeds the configured timeout.
+exceeds the configured timeout. The managed Python Agent asks for its
+`poll_interval` in whole seconds as `wait_seconds`, kept between 1 and the
+contract's maximum of 30.
 TypeScript bounds each exchange in every plane at 30 seconds by default. The
 root `PostGripConfig.timeoutMs` is passed to each plane, and
 `WorkerClientConfig.timeoutMs`, `ServiceClientConfig.timeoutMs` and Agent
