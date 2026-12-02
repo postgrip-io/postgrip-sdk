@@ -19,7 +19,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from postgrip._internal.http import REQUEST_CANCEL_EVENT, RequestCancelled
+from postgrip._internal.http import REQUEST_CANCEL_EVENT, RequestCancelled, _DeadlineEvent
 from postgrip.agent import Client, Connection
 
 TIMEOUT = 0.5
@@ -241,6 +241,45 @@ class StalledSocketTests(unittest.TestCase):
         # The server never answers, so only the deadline can end the read;
         # without it the read lasts the 10-second socket timeout.
         self.assertLess(elapsed, 5)
+
+    def test_a_stalled_name_resolution_ends_at_the_deadline(self):
+        # Resolution cannot be interrupted by closing a socket, since there is
+        # none yet; the wait must still return at its deadline.
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled_getaddrinfo(*args, **kwargs):
+            release.wait(30)
+            raise socket.gaierror("resolution released by the test")
+
+        client = Client(Connection(
+            address="http://sandbox-api.invalid", auth_token="mgmt-token", insecure_development=True, timeout=10,
+        ))
+        started = time.monotonic()
+        with patch("socket.getaddrinfo", stalled_getaddrinfo):
+            with self.assertRaises(TimeoutError) as raised:
+                client.sandbox.wait_until_running("sbx_1", timeout=0.2, poll_interval=0.05)
+        elapsed = time.monotonic() - started
+        self.assertIn("(last observed state: unknown)", str(raised.exception))
+        self.assertIsInstance(raised.exception.__cause__, RequestCancelled)
+        self.assertLess(elapsed, 5)
+
+
+class DeadlineEventTests(unittest.TestCase):
+    def test_a_blocking_wait_observes_an_enclosing_cancellation(self):
+        # The executor's retry backoff blocks in the event's wait(), so an
+        # enclosing cancellation must end it, not only is_set().
+        outer = threading.Event()
+        outer.set()
+        event = _DeadlineEvent(outer)
+        started = time.monotonic()
+        self.assertTrue(event.wait(5))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertFalse(event.fired())
+
+    def test_a_blocking_wait_without_cancellation_waits_out_its_timeout(self):
+        event = _DeadlineEvent(threading.Event())
+        self.assertFalse(event.wait(0.02))
 
 
 if __name__ == "__main__":

@@ -3,9 +3,10 @@
 ## Unreleased
 
 - `SandboxClient.wait_until_running` bounds each read by its `timeout`, the
-  way Go's `WaitUntilRunning` does. A slow or stalled read used to keep the
-  wait going until it answered or the socket timed out; it is now cancelled at
-  the deadline, and the `TimeoutError` names the last observed state (or
+  way Go's `WaitUntilRunning` does. A slow or stalled read, including name
+  resolution and connection setup, used to keep the wait going until it
+  answered or the socket timed out; the wait now ends at the deadline, and
+  the `TimeoutError` names the last observed state (or
   `unknown`) and is raised from the cancelled read's `RequestCancelled`. A
   sleep that reaches the deadline no longer makes one more read, and a state
   the agent has not observed yet is noted in the message.

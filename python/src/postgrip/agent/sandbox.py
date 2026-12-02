@@ -216,8 +216,7 @@ class SandboxClient:
             # slow or stalled read would otherwise outlive the wait.
             request = RequestDeadline(deadline - time.monotonic())
             try:
-                with request:
-                    record = self.get(sandbox_id)
+                record = request.call(self.get, sandbox_id)
             except Exception as error:
                 # Distinguish "the wait ran out mid-request" from a caller's
                 # cancellation or a real transport failure; only the former

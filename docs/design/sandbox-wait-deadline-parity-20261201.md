@@ -59,12 +59,20 @@ TypeScript, `SandboxClient.waitUntilRunning`:
 
 Python, `SandboxClient.wait_until_running`:
 
-- Each read runs inside `RequestDeadline` from `_internal/http.py`. It
-  installs a request cancellation event that a `threading.Timer` sets at the
-  deadline, and that also reads as set while an enclosing cancellation event
-  is. This reuses the existing cancellation adapter: the cancellation-aware
-  connection closes the socket and the executor raises `RequestCancelled`, as
-  when a `run_cancellable` caller is cancelled. No generated binding changes.
+- Each read runs through `RequestDeadline.call` from `_internal/http.py`.
+  The read runs on a worker thread whose request cancellation event a
+  `threading.Timer` sets at the deadline, and that also reads as set while an
+  enclosing cancellation event is. This reuses the existing cancellation
+  adapter: once a socket exists, the cancellation-aware connection closes it
+  and the executor raises `RequestCancelled`, as when a `run_cancellable`
+  caller is cancelled. Name resolution and connection setup have no socket to
+  close, so the calling thread stops waiting at the deadline (or on the
+  enclosing cancellation) either way and raises `RequestCancelled` itself; the
+  worker ends once its request observes the event. Go's dialer honors the
+  context deadline in the same phases. No generated binding changes.
+- The event's blocking `wait`, which the executor's retry backoff uses,
+  observes an enclosing cancellation too, checking it every 10 ms like the
+  cancellation watcher.
 - When a read fails after the deadline and no enclosing cancellation fired,
   the wait raises its `TimeoutError` from the read's error. Otherwise the
   error propagates.
@@ -117,15 +125,20 @@ before the deadline (raised as is).
   `time.monotonic`/`time.sleep` and `RequestDeadline`'s timer with one fake
   clock. The fake transport delays a response by advancing that clock, which
   fires the deadline timer; like the real adapter, a cancelled read then fails
-  with a closed socket. A further test points a real connection at a local
-  socket that accepts and never answers, and checks the wait ends with
-  `unknown` and `RequestCancelled` well before the 10 s socket timeout. Against
-  `main`, five cases fail, including that one after 10 s.
+  with a closed socket. Two further tests use a real connection: one against
+  a local socket that accepts and never answers, one whose name resolution
+  stalls until the test releases it. Each checks the wait ends with `unknown`
+  and `RequestCancelled` well before the 10 s socket timeout or the 30 s
+  release. Against `main`, five fake-clock and both real-connection cases
+  fail. A unit test checks that the deadline event's blocking `wait` returns
+  once an enclosing cancellation is set.
 
 ## Evidence limits
 
-Local tests only; no stage or production run. The real-socket Python test
-uses wall time but only for a loose upper bound; its outcome does not depend
-on timing, because the server never answers. Python bounds the read by closing
-its socket from the cancellation watcher, which polls every 10 ms, so a read
-can outlast the deadline by about that much.
+Local tests only; no stage or production run. The real-connection Python
+tests use wall time but only for a loose upper bound; their outcome does not
+depend on timing, because the server never answers and resolution never
+finishes. Python's calling thread checks an enclosing cancellation every
+10 ms, so it can return about that much after one. A read abandoned at the
+deadline keeps its worker thread until the request observes the cancellation:
+at once for an open socket, or when resolution or connection setup returns.
