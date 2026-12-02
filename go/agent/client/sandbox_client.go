@@ -109,6 +109,11 @@ func (s *SandboxClient) CreateSession(ctx context.Context, sandboxID string, req
 // calling WaitUntilRunning again can succeed. When the request itself causes
 // the failure, such as an image that cannot be pulled, delete the sandbox and
 // create a corrected one.
+//
+// Timeout bounds the requests too. When it expires, the error names the state
+// of the last record read and that record is returned. If no read completed
+// in time, the error reports the state as unknown, wraps the request's error,
+// and the returned record is nil.
 func (s *SandboxClient) WaitUntilRunning(ctx context.Context, sandboxID string, opts SandboxWaitOptions) (*Sandbox, error) {
 	timeout := opts.Timeout
 	if timeout <= 0 {
