@@ -61,6 +61,11 @@ describe('Agent client module ownership', () => {
     expect(relativeImports(await source('_task_error.ts'))).toEqual(['./errors.js', './types.js']);
   });
 
+  it('keeps poll interval policy free of transport and orchestration', async () => {
+    expect(relativeImports(await source('_poll_interval.ts'))).toEqual(['./_lease.js']);
+    expect(relativeImports(await source('_lease.ts'))).toEqual([]);
+  });
+
   it('gives the archive upload adapter no dependency on the connection or clients', async () => {
     expect(relativeImports(await source('_archive_upload.ts'))).toEqual(['./generated/openapi.js']);
   });

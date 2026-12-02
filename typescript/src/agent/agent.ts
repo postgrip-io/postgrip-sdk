@@ -1,4 +1,5 @@
 import { activityTimeoutMs, leaseRenewalIntervalMs } from './_lease.js';
+import { resolvePollIntervalMs } from './_poll_interval.js';
 import { DeterminismError, ownershipCandidates, WorkflowReplay, type CommandOwners } from './_replay.js';
 import { sanitizeTaskErrorText, taskFailureReport } from './_task_error.js';
 import { runInActivityRuntime } from './activity.js';
@@ -36,6 +37,11 @@ export interface AgentOptions {
   identity?: string;
   name?: string;
   host?: string;
+  /**
+   * Wait after an empty or failed poll, defaulting to 1000 ms. Must be a
+   * positive number of milliseconds no greater than 2_147_483_647; anything
+   * else makes `Agent.create` throw a `TypeError`.
+   */
   pollIntervalMs?: number;
   maxConcurrentTaskExecutions?: number;
   maxConcurrentTasks?: number;
@@ -65,6 +71,7 @@ export class Agent {
 
   private constructor(options: AgentOptions) {
     this.connection = options.connection;
+    this.pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1000);
     this.namespace = options.namespace ?? process.env.POSTGRIP_AGENT_NAMESPACE ?? 'default';
     const taskQueue = options.taskQueue ?? process.env.POSTGRIP_AGENT_TASK_QUEUE;
     if (!taskQueue) {
@@ -78,7 +85,6 @@ export class Agent {
       throw new Error('postgrip-agent: Agent workers must be launched by a PostGrip host agent as managed workflow runtimes; submit workflow.runtime work to an agent pool instead');
     }
     this.identity = options.identity ?? process.env.POSTGRIP_AGENT_ID ?? `ts-agent-${crypto.randomUUID()}`;
-    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.maxConcurrentTasks = Math.max(1, options.maxConcurrentTaskExecutions ?? options.maxConcurrentTasks ?? 4);
     this.connection.configureAgentAuth?.({
       agentId: this.identity,
@@ -94,6 +100,8 @@ export class Agent {
   }
 
   static async create(options: AgentOptions): Promise<Agent> {
+    // Reject an invalid option before the health request, not after it.
+    resolvePollIntervalMs(options.pollIntervalMs, 1000);
     await options.connection.health();
     return new Agent(options);
   }
