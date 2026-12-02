@@ -29,6 +29,12 @@ milliseconds (`2026-03-01T08:00:00.123Z`), or `none` without a start time. A
 `requested` or `not_requested`. Go observes a recorded cancellation at the first
 check wherever it sits in history, while TypeScript and Python observe it only
 after the body consumed the commands recorded before it, so a fixture reads it
-only where every language agrees. Update boundaries are not clock steps: Go
-applies them positionally while TypeScript and Python replay completed updates
-at handler registration.
+only where every language agrees.
+
+An `update` step reads the next update boundary the replay has reached: the
+next entry in history order when it precedes the body's earliest unconsumed
+command event and, with `before_fire` (a `TimerStarted` event's `task_id`),
+that timer's `TimerFired` event. With `name` it also checks the update name. It
+expects `completed` or `failed`, and consumes the boundary, which moves the
+clock to it; `pending`, which consumes nothing; or `none` when no boundary has
+been reached.

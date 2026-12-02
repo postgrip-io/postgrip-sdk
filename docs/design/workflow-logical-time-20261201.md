@@ -4,7 +4,9 @@ Implements SDK issue #166 and the Go and Python part of slice 4 (logical
 clock) of [deterministic workflow replay](workflow-replay-conformance.md).
 Status: implemented with local regression evidence. TypeScript and the shared
 fixture clock steps are delivered by
-[TypeScript workflow time](typescript-workflow-time-20261201.md).
+[TypeScript workflow time](typescript-workflow-time-20261201.md). Python's
+positional update boundaries and clock steps at them, including rule 3 below,
+are delivered by [update boundary replay](update-boundary-replay-20261201.md).
 
 ## Problem and scope
 

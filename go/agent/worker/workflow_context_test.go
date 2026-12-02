@@ -257,6 +257,26 @@ func TestCompletedUpdateReplaysAfterEarlierDurableCommand(t *testing.T) {
 	}
 }
 
+// A pending update suspends the body before its next command even without a
+// registered handler, because its update task may still fail without running
+// one; only a completed update without a handler is a determinism violation.
+func TestPendingUpdateWithoutHandlerSuspendsBeforeCommand(t *testing.T) {
+	t.Parallel()
+	pending := newReplayCtx(t, []client.WorkflowHistoryEvent{
+		{Type: replay.EventWorkflowUpdateAccepted, TaskID: "update-1", Attributes: map[string]any{"update_name": "rename"}},
+	})
+	if err := pending.Sleep(time.Second); !workflow.IsSuspended(err) {
+		t.Fatalf("pending update without handler: got %v, want Suspended", err)
+	}
+	completed := newReplayCtx(t, []client.WorkflowHistoryEvent{
+		{Type: replay.EventWorkflowUpdateAccepted, TaskID: "update-1", Attributes: map[string]any{"update_name": "rename"}},
+		{Type: replay.EventWorkflowUpdateCompleted, TaskID: "update-1", Attributes: map[string]any{"update_name": "rename"}},
+	})
+	if err := completed.Sleep(time.Second); err == nil || !strings.Contains(err.Error(), "before its handler was registered") {
+		t.Fatalf("completed update without handler: got %v, want determinism violation", err)
+	}
+}
+
 func TestRunWorkflowBlocksWhenHistoryFetchFails(t *testing.T) {
 	t.Parallel()
 	var blockHits, historyHits int

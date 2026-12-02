@@ -3,7 +3,10 @@
 Implements SDK issue #184: the TypeScript part of slice 4 (logical clock) of
 [deterministic workflow replay](workflow-replay-conformance.md). It extends
 [workflow logical time](workflow-logical-time-20261201.md), which delivered Go
-and Python. Status: implemented with local regression evidence.
+and Python. Status: implemented with local regression evidence. The update
+boundary difference described below closed with
+[update boundary replay](update-boundary-replay-20261201.md), which also added
+update-boundary steps to the shared fixtures.
 
 ## Problem and scope
 

@@ -183,6 +183,16 @@ worker replays completed update events before invoking the current handler, so
 captured workflow state is reconstructed consistently before the caller receives
 the result.
 
+On replay, each completed update runs its handler with its recorded arguments
+at its position in history: after the commands recorded before it have
+replayed, and before any command recorded after it. Registering a handler
+applies the updates replay has already reached. A failed update is skipped.
+Before the next command, an update that is still pending suspends the body
+until it finishes, whether or not its handler is registered yet, and a
+completed update whose handler is not registered by then is a
+`WorkflowDeterminismViolation`. TypeScript and Python apply updates at the same
+positions.
+
 ## Activity timeout options
 
 A positive `ActivityOptions.StartToCloseMs` takes precedence over

@@ -1,0 +1,78 @@
+{
+  "description": "A completed update recorded between TimerStarted and TimerFired applies before the clock moves to the fire time, so its handler observes the update's own time. update-before-timer-unfired.json replays the same prefix before the fire was recorded and observes the same value.",
+  "history": [
+    {
+      "type": "WorkflowExecutionStarted",
+      "task_id": "workflow-task",
+      "created_at": "2026-03-01T10:00:00Z"
+    },
+    {
+      "type": "TimerStarted",
+      "task_id": "t1",
+      "attributes": {
+        "duration_ms": 1000
+      },
+      "created_at": "2026-03-01T10:00:01Z"
+    },
+    {
+      "type": "WorkflowUpdateAccepted",
+      "task_id": "update-1",
+      "attributes": {
+        "update_name": "set"
+      },
+      "created_at": "2026-03-01T10:00:01.400Z"
+    },
+    {
+      "type": "WorkflowUpdateCompleted",
+      "task_id": "update-1",
+      "attributes": {
+        "update_name": "set"
+      },
+      "created_at": "2026-03-01T10:00:01.600Z"
+    },
+    {
+      "type": "TimerFired",
+      "task_id": "t1",
+      "created_at": "2026-03-01T10:00:02Z"
+    }
+  ],
+  "steps": [
+    {
+      "command": "timer",
+      "duration_ms": 1000,
+      "expect": "replay"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T10:00:01.000Z"
+    },
+    {
+      "command": "update",
+      "before_fire": "t1",
+      "name": "set",
+      "expect": "completed"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T10:00:01.400Z"
+    },
+    {
+      "command": "update",
+      "before_fire": "t1",
+      "expect": "none"
+    },
+    {
+      "command": "timer_fired",
+      "timer": "t1",
+      "expect": "fired"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T10:00:02.000Z"
+    },
+    {
+      "command": "complete",
+      "expect": "ok"
+    }
+  ]
+}

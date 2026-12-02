@@ -200,7 +200,9 @@ consumes it:
   determinism error. For a completed entry it contradicts the recorded success,
   so it becomes a recorded (sticky) determinism error even if workflow code
   catches it. A failed entry with neither the
-  marker nor owned commands is consumed without running a handler, as today. A pending entry suspends the workflow task until the update finishes.
+  marker nor owned commands is consumed without running a handler, as today. A pending entry suspends the workflow task until the update finishes,
+  whether or not its handler is registered yet, because its update task can
+  still fail without running a handler.
 - **Deferred** application runs after each durable command and on handler
   registration. It applies
   boundaries the same way, but stops without error at a missing handler or a
@@ -287,6 +289,15 @@ before `WorkflowSignaled(S)` can record a command after S that was chosen
 without S, while replay delivers S at handler registration. The same runtime
 remedies apply to both, and both are recorded in the same open gap. Signal
 delivery stays deterministic for runs that do not race.
+
+**Failed update wake.** A workflow task suspended at a pending boundary waits
+for a wake-up. The runtime wakes it when the update is accepted or completes,
+but not when it fails (`WorkflowUpdateFailed`), so a body suspended behind an
+update that then fails stays blocked until another event, such as a signal,
+timer, command completion or cancellation request, wakes it. The fix is
+runtime-side, waking the source workflow task on update failure as on
+completion. That is an open gap for web coordination, shared by all three
+languages once they suspend at pending boundaries.
 
 **Update tasks.** An update task replays its source workflow in replay-only
 mode until replay stops. It then inspects the next unconsumed update boundary:
@@ -451,17 +462,31 @@ and `python/docs` `workflow-runtime.md`) in the same PR.
       contexts, and strict boundary application in the completion check in all
       three languages, come with slice 3.
    3. **Positional cancellation.**
-3. **Updates.** Apply TypeScript and Python updates at their boundaries from the
-   runtime and run update tasks live after their own boundary. In all three
-   languages, fail conflicting update tasks, add the handler-started marker,
-   replay marked failed handlers and bound replayed handlers to their recorded
-   segment, with shared fixtures.
+3. **Updates**, in two PRs, each with shared fixtures:
+   1. **Positional boundaries.** TypeScript and Python apply update boundaries
+      at their recorded positions from the runtime, in strict and deferred
+      mode, including the boundaries before a timer fire, and their clocks
+      advance to each applied boundary. A recorded cancellation is not
+      observed before an unapplied boundary. Until slice 3.2 adds the marker,
+      every completed entry is unmarked, so replayed handlers are invoked as
+      each language's previous release invoked them, under their own cursor
+      for the part that runs synchronously. Go suspends at a pending boundary
+      before checking for its handler. Delivered by
+      [update boundary replay](update-boundary-replay-20261201.md).
+   2. **Update tasks and markers.** Run TypeScript and Python update tasks
+      live after their own boundary, with handler execution contexts,
+      per-context cancellation scopes, awaited in-flight marked handlers and
+      the signal handler rule. In all three languages, fail conflicting update
+      tasks, add the handler-started marker, replay marked failed handlers,
+      apply remaining boundaries strictly in the completion check, and bound
+      replayed handlers to their recorded segment.
 4. **Logical clock.** Add the replay clock to Go, Python and TypeScript.
    Go and Python are delivered by
    [workflow logical time](workflow-logical-time-20261201.md), and TypeScript's
    `workflowInfo().now` with shared fixture clock steps by
    [TypeScript workflow time](typescript-workflow-time-20261201.md). Clock
-   advancement to update boundaries in TypeScript and Python follows slice 3.
+   advancement to update boundaries in TypeScript and Python is delivered with
+   slice 3.1.
 5. **Introspection.** Report Python replay state.
 
 ## Acceptance

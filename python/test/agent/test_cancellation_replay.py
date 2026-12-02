@@ -143,6 +143,8 @@ class CancellationOwnerTests(unittest.TestCase):
             event("WorkflowUpdateCompleted", "update-1"),
             timer(), cancel(), event("ActivityTaskScheduled", "cleanup-task", activity_type="cleanup"),
         ], {"update-timer": "update-1"})
+        # The update applies at its boundary, before the body's first command.
+        self.assertTrue(replay.consume_update("update-1"))
         restore = replay.enter_owner("update-1", False)
         self.assertFalse(replay.is_cancellation_requested())
         replay.next_timer(10)

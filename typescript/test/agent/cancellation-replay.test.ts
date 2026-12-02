@@ -121,6 +121,8 @@ describe('cancellation visibility belongs to the executing command owner', () =>
       event('WorkflowUpdateCompleted', 'update-1'),
       timer(), cancel(), event('ActivityTaskScheduled', 'cleanup-task', { activity_type: 'cleanup' }),
     ], { 'update-timer': 'update-1' });
+    // The update applies at its boundary, before the body's first command.
+    expect(replay.consumeUpdate('update-1')).toBe(true);
     const restore = replay.enterOwner('update-1', false);
     expect(replay.isCancellationRequested()).toBe(false);
     replay.nextTimer(10);

@@ -92,11 +92,13 @@ describe('workflow replay ownership', () => {
 });
 
 interface ReplayFixtureStep {
-  command: 'activity' | 'timer' | 'child' | 'complete' | 'handler_done' | 'now' | 'timer_fired' | 'cancellation';
+  command: 'activity' | 'timer' | 'child' | 'complete' | 'handler_done' | 'now' | 'timer_fired' | 'cancellation' | 'update';
   name?: string;
   duration_ms?: number;
   workflow_type?: string;
   timer?: string;
+  /** For an `update` step, the timer whose `TimerFired` event bounds the boundary. */
+  before_fire?: string;
   owner?: string;
   live?: boolean;
   /** An outcome, or for a `now` step the clock as `YYYY-MM-DDTHH:MM:SS.sssZ`. */
@@ -104,6 +106,25 @@ interface ReplayFixtureStep {
 }
 
 const FIXTURES = new URL('../../../test/fixtures/replay/', import.meta.url);
+
+/**
+ * Runs an update step: reads the next update boundary the replay has reached,
+ * before the `TimerFired` event of `before_fire` when one is named, and
+ * consumes it when it is completed or failed.
+ */
+function applyFixtureUpdate(replay: WorkflowReplay, step: ReplayFixtureStep): string {
+  let limit = -1;
+  if (step.before_fire) {
+    limit = replay.timerFiredIndex({ type: 'TimerStarted', task_id: step.before_fire } as WorkflowHistoryEvent);
+    expect(limit).toBeGreaterThanOrEqual(0);
+  }
+  const update = replay.nextUpdateBefore(limit);
+  if (!update) return 'none';
+  if (step.name) expect(update.name).toBe(step.name);
+  if (!update.completed && !update.failed) return 'pending';
+  replay.consumeUpdate(update.taskId);
+  return update.failed ? 'failed' : 'completed';
+}
 
 describe('ownership candidates', () => {
   it('covers only commands inside an update window', () => {
@@ -147,6 +168,8 @@ describe('shared replay conformance fixtures', () => {
             if (outcome === 'fired') replay.observeTimerFired(started);
           } else if (step.command === 'cancellation') {
             outcome = replay.isCancellationRequested() ? 'requested' : 'not_requested';
+          } else if (step.command === 'update') {
+            outcome = applyFixtureUpdate(replay, step);
           } else if (step.command === 'complete') {
             replay.checkBodyConsumed();
             outcome = 'ok';
@@ -358,9 +381,12 @@ describe('command ownership and the completion check', () => {
   });
 
   it('reads command owners and keeps an update-owned command out of the body cursor', async () => {
+    // The failed update is consumed without running a handler, so the body
+    // reaches its own command past the update's boundary.
     const history = [
       { id: 'e1', workflow_id: 'workflow-1', task_id: 'update-1', type: 'WorkflowUpdateAccepted', attributes: { update_name: 'U' }, created_at: '2026-10-13T00:00:00Z' },
       { ...scheduled('B'), task_id: 'activity-update' },
+      { id: 'e3', workflow_id: 'workflow-1', task_id: 'update-1', type: 'WorkflowUpdateFailed', attributes: { update_name: 'U' }, created_at: '2026-10-13T00:00:00Z' },
     ] as WorkflowHistoryEvent[];
     const conn = connection(history, {
       'activity-update': { id: 'activity-update', state: 'succeeded', payload: { workflowTaskId: 'update-1' } },

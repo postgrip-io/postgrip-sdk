@@ -62,6 +62,40 @@ class _CommandCursor:
     children: int = 0
 
 
+@dataclass(frozen=True)
+class UpdateBoundary:
+    """A workflow update at its durable-history position.
+
+    An accepted update sits at its ``WorkflowUpdateAccepted`` event and is
+    completed or failed once history records that terminal event for the same
+    task; until then it is pending. A legacy entry, a terminal event without an
+    accepted event, sits at its earliest owned command event, or at its
+    terminal event when it owns none.
+    """
+
+    task_id: str
+    name: str
+    args: list[Any]
+    completed: bool
+    failed: bool
+    # History index of the boundary.
+    index: int
+
+
+def _update_boundary(event: Mapping[str, Any], index: int, completed: bool, failed: bool) -> UpdateBoundary:
+    attributes = event.get("attributes") or {}
+    name = attributes.get("update_name") or attributes.get("name")
+    args = attributes.get("args")
+    return UpdateBoundary(
+        task_id=event.get("task_id") or "",
+        name=name if isinstance(name, str) else "",
+        args=list(args) if isinstance(args, list) else [],
+        completed=completed,
+        failed=failed,
+        index=index,
+    )
+
+
 def ownership_candidates(history: Sequence[Mapping[str, Any]]) -> list[str]:
     """Task IDs of the command events that could belong to an update.
 
@@ -127,7 +161,28 @@ class WorkflowReplay:
         self._owner: str | None = None
         self._owner_live = False
         self.signals = [event for event in history if event.get("type") == "WorkflowSignaled"]
-        self.completed_updates = [event for event in history if event.get("type") == "WorkflowUpdateCompleted"]
+
+        def task_ids(type_: str) -> set[str]:
+            return {event["task_id"] for event in history if event.get("task_id") and event.get("type") == type_}
+
+        completed, failed, accepted = task_ids("WorkflowUpdateCompleted"), task_ids("WorkflowUpdateFailed"), task_ids(_UPDATE_ACCEPTED)
+        # Update boundaries in history order; they apply in this order.
+        self._updates: list[UpdateBoundary] = []
+        self._update_cursor = 0
+        for index, event in enumerate(history):
+            task_id = event.get("task_id") or ""
+            if event.get("type") == _UPDATE_ACCEPTED:
+                self._updates.append(_update_boundary(event, index, task_id in completed, task_id in failed))
+            elif event.get("type") in _UPDATE_TERMINAL_TYPES and not (task_id and task_id in accepted):
+                # Older runtimes did not always record the accepted event. Such a
+                # legacy entry sits at its earliest owned command, so its handler
+                # replays through the commands it issued, or else at its terminal event.
+                owned = self._owned.get(task_id) if task_id else None
+                position = owned.events[0][0] if owned and owned.events and owned.events[0][0] < index else index
+                is_completed = event.get("type") == "WorkflowUpdateCompleted"
+                self._updates.append(_update_boundary(event, position, is_completed, not is_completed))
+        # sort is stable, so entries at equal positions keep history order.
+        self._updates.sort(key=lambda update: update.index)
         self._cancellation_index = next((index for index, event in enumerate(history) if event.get("type") == "WorkflowCancellationRequested"), -1)
         self.cancellation = history[self._cancellation_index] if self._cancellation_index >= 0 else None
         # The first determinism error raised; a caught one still fails the task.
@@ -148,9 +203,15 @@ class WorkflowReplay:
 
     def observe_timer_fired(self, timer_started: dict[str, Any]) -> None:
         """Move the clock to the fire time when the workflow resolves a fired timer."""
-        index = next((index for index, event in enumerate(self.history)
-                      if event.get("type") == "TimerFired" and event.get("task_id") == timer_started.get("task_id")), -1)
-        self._advance(index)
+        self._advance(self.timer_fired_index(timer_started))
+
+    def timer_fired_index(self, timer_started: Mapping[str, Any]) -> int:
+        """History index of the ``TimerFired`` event for a recorded ``TimerStarted``, or -1 when none is recorded."""
+        task_id = timer_started.get("task_id")
+        if not task_id:
+            return -1
+        return next((index for index, event in enumerate(self.history)
+                     if event.get("type") == "TimerFired" and event.get("task_id") == task_id), -1)
 
     def _advance(self, index: int) -> None:
         if index < 0:
@@ -279,13 +340,44 @@ class WorkflowReplay:
             if (event.get("attributes") or {}).get("signal_name") == name
         ]
 
-    def completed_update_args(self, name: str) -> list[list[Any]]:
-        """Recorded arguments of every completed update with this name, in history order."""
-        return [
-            (event.get("attributes") or {}).get("args") or []
-            for event in self.completed_updates
-            if (event.get("attributes") or {}).get("update_name") == name
-        ]
+    def next_update_before(self, limit: int = -1) -> UpdateBoundary | None:
+        """The next update boundary when it precedes the earliest unconsumed body-owned command event, or when none remains.
+
+        A non-negative *limit* also requires the boundary to precede that
+        history index: a fired timer applies the boundaries recorded before
+        its ``TimerFired`` event this way before the clock moves to the fire
+        time. The caller consumes the boundary with ``consume_update`` before
+        running its handler.
+        """
+        if self._update_cursor >= len(self._updates):
+            return None
+        update = self._updates[self._update_cursor]
+        body = self._body
+        if body.next < len(body.events) and update.index > body.events[body.next][0]:
+            return None
+        if limit >= 0 and update.index >= limit:
+            return None
+        return update
+
+    def consume_update(self, task_id: str) -> bool:
+        """Consume the next update boundary and move the clock to its time.
+
+        Returns ``False``, consuming nothing, when *task_id* does not name that
+        boundary.
+        """
+        if self._update_cursor >= len(self._updates) or self._updates[self._update_cursor].task_id != task_id:
+            return False
+        self._advance(self._updates[self._update_cursor].index)
+        self._update_cursor += 1
+        return True
+
+    def missing_update_handler(self, update: UpdateBoundary) -> DeterminismError:
+        """Record the determinism error for a completed update reached at a strict point before its handler was registered."""
+        return self._fail(f"update {update.name} was accepted before its handler was registered during replay")
+
+    def handler_active(self) -> bool:
+        """Whether an update handler is the executing owner; boundaries apply only from the body."""
+        return self._owner is not None
 
     def is_cancellation_requested(self) -> bool:
         if self._cancellation_index < 0:
@@ -296,6 +388,10 @@ class WorkflowReplay:
                              if event.get("task_id") == self._owner and event.get("type") in _UPDATE_TERMINAL_TYPES), -1)
             if 0 <= terminal < self._cancellation_index:
                 return False
+        # An update applied before the request replays first, so its handler and
+        # the code after it see the state the request originally found.
+        if self._update_cursor < len(self._updates) and self._updates[self._update_cursor].index < self._cancellation_index:
+            return False
         cursor = self._current()
         # Match pre-cancellation commands before entering cleanup; recorded
         # cleanup commands after cancellation must not hide that request.

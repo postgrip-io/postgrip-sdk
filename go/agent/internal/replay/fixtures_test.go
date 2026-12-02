@@ -22,6 +22,7 @@ type replayFixture struct {
 		DurationMS   int64  `json:"duration_ms"`
 		WorkflowType string `json:"workflow_type"`
 		Timer        string `json:"timer"`
+		BeforeFire   string `json:"before_fire"`
 		Owner        string `json:"owner"`
 		Live         bool   `json:"live"`
 		Expect       string `json:"expect"`
@@ -59,25 +60,27 @@ func TestSharedReplayConformanceFixtures(t *testing.T) {
 					restore = r.EnterOwner(step.Owner, step.Live)
 				}
 				checked := false
-				clockOutcome := ""
+				observed := ""
 				switch step.Command {
 				case "now":
-					clockOutcome = "none"
+					observed = "none"
 					if now := r.Now(); !now.IsZero() {
 						// The fixtures' clock form, shared with Python and TypeScript.
-						clockOutcome = now.UTC().Format("2006-01-02T15:04:05.000Z")
+						observed = now.UTC().Format("2006-01-02T15:04:05.000Z")
 					}
 				case "timer_fired":
-					clockOutcome = "not_fired"
+					observed = "not_fired"
 					if fired, ok := r.TimerFired(&protocol.WorkflowHistoryEvent{Type: EventTimerStarted, TaskID: step.Timer}); ok {
 						r.ObserveTimerFired(fired)
-						clockOutcome = "fired"
+						observed = "fired"
 					}
 				case "cancellation":
-					clockOutcome = "not_requested"
+					observed = "not_requested"
 					if errors.Is(r.CheckCancellation(), ErrCancellationRequested) {
-						clockOutcome = "requested"
+						observed = "requested"
 					}
+				case "update":
+					observed = applyFixtureUpdate(t, r, index, step.Name, step.BeforeFire)
 				case "activity":
 					event, err = r.NextActivity(step.Name)
 				case "timer":
@@ -98,8 +101,8 @@ func TestSharedReplayConformanceFixtures(t *testing.T) {
 				}
 				var det *DeterminismError
 				switch {
-				case clockOutcome != "":
-					outcome = clockOutcome
+				case observed != "":
+					outcome = observed
 				case errors.As(err, &det):
 					outcome = "nondeterministic"
 				case err != nil:
@@ -117,4 +120,36 @@ func TestSharedReplayConformanceFixtures(t *testing.T) {
 			}
 		})
 	}
+}
+
+// applyFixtureUpdate runs an update step: it reads the next update boundary
+// the replay has reached, before the TimerFired event of the beforeFire timer
+// when one is named, and consumes it when it is completed or failed. It
+// returns completed, failed, pending or none.
+func applyFixtureUpdate(t *testing.T, r *Replay, index int, name, beforeFire string) string {
+	t.Helper()
+	limit := -1
+	if beforeFire != "" {
+		fired, ok := r.TimerFired(&protocol.WorkflowHistoryEvent{Type: EventTimerStarted, TaskID: beforeFire})
+		if !ok {
+			t.Fatalf("step %d: timer %q has no TimerFired event", index, beforeFire)
+		}
+		limit = fired
+	}
+	update, ok := r.NextUpdateBefore(limit)
+	if !ok {
+		return "none"
+	}
+	if name != "" && update.Name != name {
+		t.Fatalf("step %d: update %q, want %q", index, update.Name, name)
+	}
+	switch {
+	case update.Failed:
+		r.ConsumeUpdate(update.TaskID)
+		return "failed"
+	case update.Completed:
+		r.ConsumeUpdate(update.TaskID)
+		return "completed"
+	}
+	return "pending"
 }

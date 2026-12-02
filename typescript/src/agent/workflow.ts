@@ -25,6 +25,8 @@ interface WorkflowRuntime {
   continueAsNew: (workflowType: string, args: unknown[], options: ContinueAsNewOptions) => never;
   sleep: (ms: number, cancellationScope?: CancellationScopeType) => Promise<void>;
   condition: (predicate: () => boolean, timeoutMs?: number, cancellationScope?: CancellationScopeType) => Promise<boolean>;
+  /** Applies the update boundaries replay has reached before a predicate is evaluated. */
+  beforeCondition?: () => void;
   cancellationRequested: () => boolean;
   /** The replay's logical clock; undefined means no start time is recorded. */
   now: () => Date | undefined;
@@ -107,6 +109,11 @@ export function sleep(ms: number): Promise<void> {
 
 export function condition(predicate: () => boolean, timeoutMs?: number): Promise<boolean> {
   const runtime = currentRuntime();
+  try {
+    runtime.beforeCondition?.();
+  } catch (error) {
+    return Promise.reject(error);
+  }
   if (predicate()) return Promise.resolve(true);
   return runtime.condition(predicate, timeoutMs, currentCancellationScope());
 }

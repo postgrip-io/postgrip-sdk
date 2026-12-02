@@ -55,6 +55,36 @@ function emptyCursor(): CommandCursor {
 }
 
 /**
+ * A workflow update at its durable-history position. An accepted update sits at
+ * its `WorkflowUpdateAccepted` event and is completed or failed once history
+ * records that terminal event for the same task; until then it is pending. A
+ * legacy entry, a terminal event without an accepted event, sits at its
+ * earliest owned command event, or at its terminal event when it owns none.
+ */
+export interface UpdateBoundary {
+  readonly taskId: string;
+  readonly name: string;
+  readonly args: unknown[];
+  readonly completed: boolean;
+  readonly failed: boolean;
+  /** History index of the boundary. */
+  readonly index: number;
+}
+
+function updateBoundary(event: WorkflowHistoryEvent, index: number, completed: boolean, failed: boolean): UpdateBoundary {
+  const name = event.attributes?.update_name ?? event.attributes?.name;
+  const args = event.attributes?.args;
+  return {
+    taskId: event.task_id ?? '',
+    name: typeof name === 'string' ? name : '',
+    args: Array.isArray(args) ? args : [],
+    completed,
+    failed,
+    index,
+  };
+}
+
+/**
  * Task IDs of the command events that could belong to an update: those between
  * an accepted update event and its terminal event, or the end of history while
  * it is pending, and those before the terminal event of a legacy entry with no
@@ -91,7 +121,9 @@ export class WorkflowReplay {
   /** Command events each update task owns, in history order. */
   private readonly owned = new Map<string, CommandCursor>();
   private readonly signals: WorkflowHistoryEvent[];
-  private readonly completedUpdates: WorkflowHistoryEvent[];
+  /** Update boundaries in history order; they apply in this order. */
+  private readonly updates: UpdateBoundary[] = [];
+  private updateCursor = 0;
   private readonly cancellation: WorkflowHistoryEvent | undefined;
   private readonly cancellationIndex: number;
   /** The executing update task, or undefined while the body runs. */
@@ -134,7 +166,26 @@ export class WorkflowReplay {
       this.body.events.push({ event, index });
     });
     this.signals = history.filter((event) => event.type === 'WorkflowSignaled');
-    this.completedUpdates = history.filter((event) => event.type === 'WorkflowUpdateCompleted');
+    const taskIds = (type: string) => new Set(history.filter((event) => event.task_id && event.type === type).map((event) => event.task_id as string));
+    const completed = taskIds('WorkflowUpdateCompleted');
+    const failed = taskIds('WorkflowUpdateFailed');
+    const accepted = taskIds(UPDATE_ACCEPTED);
+    history.forEach((event, index) => {
+      if (event.type === UPDATE_ACCEPTED) {
+        const taskId = event.task_id ?? '';
+        this.updates.push(updateBoundary(event, index, completed.has(taskId), failed.has(taskId)));
+      } else if (UPDATE_TERMINAL_TYPES.has(event.type) && !(event.task_id && accepted.has(event.task_id))) {
+        // Older runtimes did not always record the accepted event. Such a
+        // legacy entry sits at its earliest owned command, so its handler
+        // replays through the commands it issued, or else at its terminal event.
+        const owned = event.task_id ? this.owned.get(event.task_id)?.events[0] : undefined;
+        const position = owned && owned.index < index ? owned.index : index;
+        const isCompleted = event.type === 'WorkflowUpdateCompleted';
+        this.updates.push(updateBoundary(event, position, isCompleted, !isCompleted));
+      }
+    });
+    // Array.prototype.sort is stable, so entries at equal positions keep history order.
+    this.updates.sort((left, right) => left.index - right.index);
     this.cancellationIndex = history.findIndex((event) => event.type === 'WorkflowCancellationRequested');
     this.cancellation = history[this.cancellationIndex];
     this.history = history;
@@ -153,11 +204,7 @@ export class WorkflowReplay {
 
   /** Moves the clock to the fire time when the workflow resolves a fired timer. */
   observeTimerFired(timerStarted: WorkflowHistoryEvent): void {
-    this.advance(this.history.findIndex((event) => (
-      event.type === 'TimerFired'
-      && event.task_id != null
-      && event.task_id === timerStarted.task_id
-    )));
+    this.advance(this.timerFiredIndex(timerStarted));
   }
 
   /** Moves the clock forward to the time of the history event at index; never backwards. */
@@ -329,11 +376,56 @@ export class WorkflowReplay {
       .map((event) => (Array.isArray(event.attributes?.args) ? event.attributes.args : []));
   }
 
-  /** Recorded arguments of every completed update with this name, in history order. */
-  completedUpdateArgs(name: string): unknown[][] {
-    return this.completedUpdates
-      .filter((event) => event.attributes?.update_name === name)
-      .map((event) => (Array.isArray(event.attributes?.args) ? event.attributes.args : []));
+  /**
+   * The next update boundary when it precedes the earliest unconsumed
+   * body-owned command event, or when none remains; undefined otherwise. A
+   * non-negative `limit` also requires the boundary to precede that history
+   * index: a fired timer applies the boundaries recorded before its
+   * `TimerFired` event this way before the clock moves to the fire time. The
+   * caller consumes the boundary with `consumeUpdate` before running its
+   * handler.
+   */
+  nextUpdateBefore(limit = -1): UpdateBoundary | undefined {
+    const update = this.updates[this.updateCursor];
+    if (!update) return undefined;
+    const command = this.body.events[this.body.next];
+    if (command && update.index > command.index) return undefined;
+    if (limit >= 0 && update.index >= limit) return undefined;
+    return update;
+  }
+
+  /**
+   * Consumes the next update boundary and moves the clock to its time. Returns
+   * false, consuming nothing, when `taskId` does not name that boundary.
+   */
+  consumeUpdate(taskId: string): boolean {
+    const update = this.updates[this.updateCursor];
+    if (!update || update.taskId !== taskId) return false;
+    this.advance(update.index);
+    this.updateCursor += 1;
+    return true;
+  }
+
+  /**
+   * Records the determinism error for a completed update reached at a strict
+   * point before workflow code registered its handler.
+   */
+  missingUpdateHandler(update: UpdateBoundary): DeterminismError {
+    return this.fail(`update ${update.name} was accepted before its handler was registered during replay`);
+  }
+
+  /** Whether an update handler is the executing owner; boundaries apply only from the body. */
+  handlerActive(): boolean {
+    return this.owner !== undefined;
+  }
+
+  /** History index of the `TimerFired` event for a recorded `TimerStarted`, or -1 when none is recorded. */
+  timerFiredIndex(timerStarted: WorkflowHistoryEvent): number {
+    return this.history.findIndex((event) => (
+      event.type === 'TimerFired'
+      && event.task_id != null
+      && event.task_id === timerStarted.task_id
+    ));
   }
 
   isCancellationRequested(): boolean {
@@ -345,6 +437,10 @@ export class WorkflowReplay {
     }
     const cursor = this.current();
     const next = cursor.events[cursor.next];
+    // An update applied before the request replays first, so its handler and
+    // the code after it see the state the request originally found.
+    const update = this.updates[this.updateCursor];
+    if (update && update.index < this.cancellationIndex) return false;
     // Never skip a recorded command to enter cancellation cleanup. In particular,
     // post-cancellation cleanup commands must not hide an already-visible request.
     const observed = next === undefined || next.index > this.cancellationIndex;

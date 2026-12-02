@@ -198,7 +198,7 @@ class Agent:
             workflow_run_id = payload.get("runId") or workflow_id
             history = await self._workflow_history(workflow_run_id)
             replay = WorkflowReplay(history, await self._read_command_owners(history), started_at=task.get("created_at"))
-            handlers = WorkflowHandlers(replay)
+            handlers = WorkflowHandlers(replay, lambda message, scope: WorkflowBlocked(message, scope or "cancellable"))
             await self._emit(task["id"], "started", "workflow", f"started workflow {workflow_type}", {"workflowType": workflow_type})
             try:
                 value = await self._run_workflow(target, task, payload, replay, handlers)
@@ -264,7 +264,7 @@ class Agent:
             source_task = await asyncio.to_thread(self.connection.get_task, source_workflow["task_id"])
             history = await self._workflow_history(payload.get("workflowRunId") or payload["workflowId"])
             replay = WorkflowReplay(history, await self._read_command_owners(history), started_at=source_task.get("created_at"))
-            handlers = WorkflowHandlers(replay)
+            handlers = WorkflowHandlers(replay, lambda message, scope: WorkflowQueryReady(message))
             await self._emit(task["id"], "started", kind, f"started {kind} {name}", {"workflowType": workflow_type})
             try:
                 await self._run_workflow(target, source_task, source_task.get("payload") or {}, replay, handlers, query_mode=True)
@@ -328,11 +328,12 @@ class Agent:
             workflow_run_id=payload.get("runId") or payload.get("workflowId") or task["id"],
             task_queue=task["queue"],
             workflow_type=workflow_type,
-            execute_activity=lambda name, args, options: self._replay_activity_for_query(replay, name) if query_mode else self._execute_activity_command(task, replay, name, args, options),
-            execute_child=lambda name, args, options: self._replay_child_for_query(replay, name) if query_mode else self._execute_child_command(task, replay, name, args, options),
+            execute_activity=lambda name, args, options: self._replay_activity_for_query(replay, handlers, name) if query_mode else self._execute_activity_command(task, replay, handlers, name, args, options),
+            execute_child=lambda name, args, options: self._replay_child_for_query(replay, handlers, name) if query_mode else self._execute_child_command(task, replay, handlers, name, args, options),
             continue_as_new=lambda name, args, options: (_raise_query_ready("workflow continued as new") if query_mode else (_raise_continue_as_new(name, args, options))),
-            sleep=lambda ms, scope: self._replay_timer_for_query(replay, ms) if query_mode else self._execute_timer_command(task, replay, ms, scope),
-            condition=lambda predicate, timeout_ms, scope: self._replay_condition_for_query(predicate) if query_mode else self._execute_condition_command(task, replay, predicate, timeout_ms, scope),
+            sleep=lambda ms, scope: self._replay_timer_for_query(replay, handlers, ms) if query_mode else self._execute_timer_command(task, replay, handlers, ms, scope),
+            condition=lambda predicate, timeout_ms, scope: self._replay_condition_for_query(predicate) if query_mode else self._execute_condition_command(task, replay, handlers, predicate, timeout_ms, scope),
+            before_condition=lambda: handlers.apply_updates(False),
             cancellation_requested=replay.is_cancellation_requested,
             now=replay.now,
             set_handler=lambda kind, name, handler: handlers.set_handler(kind, name, handler),
@@ -340,21 +341,25 @@ class Agent:
         )
         return await workflow.run_in_workflow_runtime(runtime, lambda: workflow_fn(*(payload.get("args") or [])))
 
-    async def _execute_activity_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, name: str, args: list[Any], options: dict[str, Any]) -> Any:
+    async def _execute_activity_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, handlers: "WorkflowHandlers", name: str, args: list[Any], options: dict[str, Any]) -> Any:
+        handlers.apply_updates(True, options.get("cancellation_scope"))
         self._throw_if_cancelled(replay, options.get("cancellation_scope"))
         scheduled = _replay_command(lambda: replay.next_activity(name))
         self._throw_if_cancelled(replay, options.get("cancellation_scope"))
         if scheduled and scheduled.get("task_id"):
-            task = await asyncio.to_thread(self.connection.get_task, scheduled["task_id"])
-            if task["state"] == "succeeded":
-                return (task.get("result") or {}).get("value")
-            if task["state"] == "failed":
-                if replay.is_activity_canceled(scheduled):
-                    raise CancelledFailure(replay.activity_cancellation_reason(scheduled))
-                if replay.has_activity_retry_scheduled(scheduled):
-                    return await self._execute_activity_command(workflow_task, replay, name, args, options)
-                raise ApplicationFailure(str(task.get("error") or "activity failed"), type="ActivityFailure")
-            raise WorkflowBlocked(f"waiting for activity {name}", options.get("cancellation_scope"))
+            async def resolve() -> Any:
+                task = await asyncio.to_thread(self.connection.get_task, scheduled["task_id"])
+                if task["state"] == "succeeded":
+                    return (task.get("result") or {}).get("value")
+                if task["state"] == "failed":
+                    if replay.is_activity_canceled(scheduled):
+                        raise CancelledFailure(replay.activity_cancellation_reason(scheduled))
+                    if replay.has_activity_retry_scheduled(scheduled):
+                        return await self._execute_activity_command(workflow_task, replay, handlers, name, args, options)
+                    raise ApplicationFailure(str(task.get("error") or "activity failed"), type="ActivityFailure")
+                raise WorkflowBlocked(f"waiting for activity {name}", options.get("cancellation_scope"))
+
+            return await _after_replayed_command(handlers, resolve)
         payload = workflow_task.get("payload") or {}
         await self._schedule_in_order(replay, self.connection.enqueue_task, {
             "type": f"activity:{name}",
@@ -379,15 +384,21 @@ class Agent:
         })
         raise WorkflowBlocked(f"scheduled activity {name}", options.get("cancellation_scope"))
 
-    async def _execute_timer_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, duration_ms: int, cancellation_scope: str = "cancellable") -> None:
+    async def _execute_timer_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, handlers: "WorkflowHandlers", duration_ms: int, cancellation_scope: str = "cancellable") -> None:
+        handlers.apply_updates(True, cancellation_scope)
         self._throw_if_cancelled(replay, cancellation_scope)
         started = _replay_command(lambda: replay.next_timer(duration_ms))
         self._throw_if_cancelled(replay, cancellation_scope)
         if started and started.get("task_id"):
-            if replay.is_timer_fired(started):
+            async def resolve() -> None:
+                fired_index = replay.timer_fired_index(started)
+                if fired_index < 0:
+                    raise WorkflowBlocked("waiting for timer", cancellation_scope)
+                handlers.before_timer_fired(fired_index, cancellation_scope)
                 replay.observe_timer_fired(started)
-                return
-            raise WorkflowBlocked("waiting for timer", cancellation_scope)
+
+            await _after_replayed_command(handlers, resolve)
+            return
         payload = workflow_task.get("payload") or {}
         await self._schedule_in_order(replay, self.connection.enqueue_task, {
             "type": "timer",
@@ -404,20 +415,24 @@ class Agent:
         })
         raise WorkflowBlocked(f"scheduled timer for {duration_ms}ms", cancellation_scope)
 
-    async def _execute_child_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, workflow_type: str, args: list[Any], options: dict[str, Any]) -> Any:
+    async def _execute_child_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, handlers: "WorkflowHandlers", workflow_type: str, args: list[Any], options: dict[str, Any]) -> Any:
+        handlers.apply_updates(True, options.get("cancellation_scope"))
         self._throw_if_cancelled(replay, options.get("cancellation_scope"))
         started = _replay_command(lambda: replay.next_child(workflow_type))
         self._throw_if_cancelled(replay, options.get("cancellation_scope"))
         if started:
-            child_workflow_id = _child_workflow_id_from_event(started)
-            if not child_workflow_id:
-                raise ApplicationFailure.non_retryable_failure("child workflow history is missing child workflow ID", "InvalidChildWorkflowHistory")
-            child = await asyncio.to_thread(self.connection.get_workflow, _child_run_id_from_event(started) or child_workflow_id)
-            if child["state"] == "succeeded":
-                return (child.get("result") or {}).get("value")
-            if child["state"] == "failed":
-                raise ApplicationFailure(str(child.get("error") or "child workflow failed"), type="ChildWorkflowFailure")
-            raise WorkflowBlocked(f"waiting for child workflow {workflow_type}", options.get("cancellation_scope"))
+            async def resolve() -> Any:
+                child_workflow_id = _child_workflow_id_from_event(started)
+                if not child_workflow_id:
+                    raise ApplicationFailure.non_retryable_failure("child workflow history is missing child workflow ID", "InvalidChildWorkflowHistory")
+                child = await asyncio.to_thread(self.connection.get_workflow, _child_run_id_from_event(started) or child_workflow_id)
+                if child["state"] == "succeeded":
+                    return (child.get("result") or {}).get("value")
+                if child["state"] == "failed":
+                    raise ApplicationFailure(str(child.get("error") or "child workflow failed"), type="ChildWorkflowFailure")
+                raise WorkflowBlocked(f"waiting for child workflow {workflow_type}", options.get("cancellation_scope"))
+
+            return await _after_replayed_command(handlers, resolve)
         payload = workflow_task.get("payload") or {}
         child_workflow_id = options.get("workflow_id") or options.get("workflowId") or str(uuid.uuid4())
         await self._schedule_in_order(replay, self.connection.enqueue_task, {
@@ -440,16 +455,18 @@ class Agent:
         })
         raise WorkflowBlocked(f"scheduled child workflow {workflow_type}", options.get("cancellation_scope"))
 
-    async def _execute_condition_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, predicate: Callable[[], bool], timeout_ms: int | None, cancellation_scope: str) -> bool:
+    async def _execute_condition_command(self, workflow_task: dict[str, Any], replay: WorkflowReplay, handlers: "WorkflowHandlers", predicate: Callable[[], bool], timeout_ms: int | None, cancellation_scope: str) -> bool:
+        handlers.apply_updates(False)
         self._throw_if_cancelled(replay, cancellation_scope)
         if predicate():
             return True
         if timeout_ms is None:
             raise WorkflowBlocked("waiting for condition", cancellation_scope)
-        await self._execute_timer_command(workflow_task, replay, timeout_ms, cancellation_scope)
+        await self._execute_timer_command(workflow_task, replay, handlers, timeout_ms, cancellation_scope)
         return predicate()
 
-    async def _replay_activity_for_query(self, replay: WorkflowReplay, name: str) -> Any:
+    async def _replay_activity_for_query(self, replay: WorkflowReplay, handlers: "WorkflowHandlers", name: str) -> Any:
+        handlers.apply_updates(True)
         if replay.is_cancellation_requested():
             raise WorkflowQueryReady("workflow cancelled")
         scheduled = _replay_command(lambda: replay.next_activity(name))
@@ -457,28 +474,42 @@ class Agent:
             raise WorkflowQueryReady("workflow cancelled")
         if not scheduled or not scheduled.get("task_id"):
             raise WorkflowQueryReady()
-        task = await asyncio.to_thread(self.connection.get_task, scheduled["task_id"])
-        if task["state"] == "succeeded":
-            return (task.get("result") or {}).get("value")
-        if task["state"] == "failed":
-            if replay.is_activity_canceled(scheduled):
-                raise WorkflowQueryReady("activity cancelled")
-            if replay.has_activity_retry_scheduled(scheduled):
-                return await self._replay_activity_for_query(replay, name)
-            raise ApplicationFailure(str(task.get("error") or "activity failed"), type="ActivityFailure")
-        raise WorkflowQueryReady(f"waiting for activity {name}")
 
-    async def _replay_timer_for_query(self, replay: WorkflowReplay, duration_ms: int) -> None:
+        async def resolve() -> Any:
+            task = await asyncio.to_thread(self.connection.get_task, scheduled["task_id"])
+            if task["state"] == "succeeded":
+                return (task.get("result") or {}).get("value")
+            if task["state"] == "failed":
+                if replay.is_activity_canceled(scheduled):
+                    raise WorkflowQueryReady("activity cancelled")
+                if replay.has_activity_retry_scheduled(scheduled):
+                    return await self._replay_activity_for_query(replay, handlers, name)
+                raise ApplicationFailure(str(task.get("error") or "activity failed"), type="ActivityFailure")
+            raise WorkflowQueryReady(f"waiting for activity {name}")
+
+        return await _after_replayed_command(handlers, resolve)
+
+    async def _replay_timer_for_query(self, replay: WorkflowReplay, handlers: "WorkflowHandlers", duration_ms: int) -> None:
+        handlers.apply_updates(True)
         if replay.is_cancellation_requested():
             raise WorkflowQueryReady("workflow cancelled")
         started = _replay_command(lambda: replay.next_timer(duration_ms))
         if replay.is_cancellation_requested():
             raise WorkflowQueryReady("workflow cancelled")
-        if not started or not started.get("task_id") or not replay.is_timer_fired(started):
+        if not started or not started.get("task_id"):
             raise WorkflowQueryReady("waiting for timer")
-        replay.observe_timer_fired(started)
 
-    async def _replay_child_for_query(self, replay: WorkflowReplay, name: str) -> Any:
+        async def resolve() -> None:
+            fired_index = replay.timer_fired_index(started)
+            if fired_index < 0:
+                raise WorkflowQueryReady("waiting for timer")
+            handlers.before_timer_fired(fired_index)
+            replay.observe_timer_fired(started)
+
+        await _after_replayed_command(handlers, resolve)
+
+    async def _replay_child_for_query(self, replay: WorkflowReplay, handlers: "WorkflowHandlers", name: str) -> Any:
+        handlers.apply_updates(True)
         if replay.is_cancellation_requested():
             raise WorkflowQueryReady("workflow cancelled")
         started = _replay_command(lambda: replay.next_child(name))
@@ -486,15 +517,19 @@ class Agent:
             raise WorkflowQueryReady("workflow cancelled")
         if not started:
             raise WorkflowQueryReady()
-        child_workflow_id = _child_workflow_id_from_event(started)
-        if not child_workflow_id:
-            raise ApplicationFailure.non_retryable_failure("child workflow history is missing child workflow ID", "InvalidChildWorkflowHistory")
-        child = await asyncio.to_thread(self.connection.get_workflow, _child_run_id_from_event(started) or child_workflow_id)
-        if child["state"] == "succeeded":
-            return (child.get("result") or {}).get("value")
-        if child["state"] == "failed":
-            raise ApplicationFailure(str(child.get("error") or "child workflow failed"), type="ChildWorkflowFailure")
-        raise WorkflowQueryReady(f"waiting for child workflow {name}")
+
+        async def resolve() -> Any:
+            child_workflow_id = _child_workflow_id_from_event(started)
+            if not child_workflow_id:
+                raise ApplicationFailure.non_retryable_failure("child workflow history is missing child workflow ID", "InvalidChildWorkflowHistory")
+            child = await asyncio.to_thread(self.connection.get_workflow, _child_run_id_from_event(started) or child_workflow_id)
+            if child["state"] == "succeeded":
+                return (child.get("result") or {}).get("value")
+            if child["state"] == "failed":
+                raise ApplicationFailure(str(child.get("error") or "child workflow failed"), type="ChildWorkflowFailure")
+            raise WorkflowQueryReady(f"waiting for child workflow {name}")
+
+        return await _after_replayed_command(handlers, resolve)
 
     async def _replay_condition_for_query(self, predicate: Callable[[], bool]) -> bool:
         if predicate():
@@ -833,12 +868,15 @@ class _CommandScheduler:
 class WorkflowHandlers:
     """Per-invocation handler registries.
 
-    Replay supplies the recorded signal and update arguments; the runtime owns
-    the handlers and invokes them.
+    Replay supplies the recorded signal arguments and update boundaries; the
+    runtime owns the handlers and invokes them. *suspend* builds the exception
+    that stops this invocation at a pending update: a blocked workflow task, or
+    a ready query or update replay.
     """
 
-    def __init__(self, replay: WorkflowReplay):
+    def __init__(self, replay: WorkflowReplay, suspend: Callable[[str, str | None], Exception]):
         self.replay = replay
+        self._suspend = suspend
         self.query_handlers: dict[str, Callable[..., Any]] = {}
         self.update_handlers: dict[str, Callable[..., Any]] = {}
 
@@ -849,16 +887,110 @@ class WorkflowHandlers:
             return
         if kind == "update":
             self.update_handlers[name] = handler
-            for args in self.replay.completed_update_args(name):
-                handler(*args)
+            # Code after registration observes the updates replay has reached.
+            self.apply_updates(False)
             return
         self.query_handlers[name] = handler
+
+    def apply_updates(self, strict: bool, cancellation_scope: str | None = None, limit: int = -1) -> None:
+        """Apply, in history order, the update boundaries replay has reached.
+
+        Those are the boundaries before the body's earliest unconsumed command
+        and, when *limit* is non-negative, before that history index. A failed
+        update is consumed without running its handler. A completed update
+        consumes its boundary, which moves the clock to it, and runs its handler
+        as the owner of its own commands. The handler is invoked as the previous
+        release invoked it: an ``async def`` handler's coroutine is closed
+        without running.
+
+        Strict application runs before each command: a pending update stops the
+        invocation there, and a completed update whose handler is not
+        registered is a determinism error. Deferred application runs after a
+        replayed command, on handler registration and before a ``condition``
+        predicate, and stops without error at either so later code can register
+        the handler.
+        """
+        # A handler's own commands never apply later boundaries; that would run
+        # a later update inside an earlier one.
+        if self.replay.handler_active():
+            return
+        while True:
+            update = self.replay.next_update_before(limit)
+            if update is None:
+                return
+            if update.failed:
+                self.replay.consume_update(update.task_id)
+                continue
+            if not update.completed:
+                if not strict:
+                    return
+                raise self._suspend(f"workflow replay reached pending update {update.name}", cancellation_scope)
+            handler = self.update_handlers.get(update.name)
+            if handler is None:
+                if not strict:
+                    return
+                raise _determinism_violation(str(self.replay.missing_update_handler(update))) from None
+            self.replay.consume_update(update.task_id)
+            restore = self.replay.enter_owner(update.task_id, False)
+            error: Exception | None = None
+            try:
+                result = handler(*update.args)
+                if inspect.iscoroutine(result):
+                    result.close()
+            except Exception as exc:
+                error = exc
+            finally:
+                restore()
+            # Control-flow errors propagate unchanged; only a handler that
+            # returned or raised an application error is checked for commands
+            # it left over.
+            if error is not None and (self.replay.determinism_error is not None or _is_replay_control_error(error)):
+                raise error
+            task_id = update.task_id
+            _replay_command(lambda: self.replay.check_owner_consumed(task_id))
+            if error is not None:
+                raise error
+
+    def before_timer_fired(self, fired_index: int, cancellation_scope: str | None = None) -> None:
+        """Apply the update boundaries recorded before a replayed timer's fire.
+
+        Their handlers then observe the same time whether or not the fire was
+        recorded when they replayed. A pending update recorded before the fire
+        whose handler is registered stops the invocation instead, so its live
+        handler runs at the time its completed replay later observes.
+        """
+        if self.replay.handler_active():
+            return
+        self.apply_updates(False, cancellation_scope, fired_index)
+        pending = self.replay.next_update_before(fired_index)
+        if pending is not None and not pending.completed and not pending.failed and pending.name in self.update_handlers:
+            raise self._suspend(f"workflow replay reached pending update {pending.name}", cancellation_scope)
 
     def query_handler(self, name: str) -> Callable[..., Any] | None:
         return self.query_handlers.get(name)
 
     def update_handler(self, name: str) -> Callable[..., Any] | None:
         return self.update_handlers.get(name)
+
+
+def _is_replay_control_error(error: Exception) -> bool:
+    """Errors that stop or fail an invocation rather than count as a handler's application outcome."""
+    return isinstance(error, (WorkflowBlocked, WorkflowQueryReady, CancelledFailure, _LeaseLost))
+
+
+async def _after_replayed_command(handlers: WorkflowHandlers, resolve: Callable[[], Awaitable[Any]]) -> Any:
+    """Resolve a replayed command, then apply the update boundaries its consumption reached.
+
+    They apply in deferred mode whatever the command's outcome; an error from
+    applying them takes precedence over the command's own.
+    """
+    try:
+        value = await resolve()
+    except Exception:
+        handlers.apply_updates(False)
+        raise
+    handlers.apply_updates(False)
+    return value
 
 
 def _raise_if_nondeterministic(replay: WorkflowReplay) -> None:
