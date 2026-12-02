@@ -1,0 +1,59 @@
+{
+  "description": "The prefix of update-before-timer-fire.json before the fire was recorded: the timer is not fired, the completed update applies after the timer command, and its handler observes the same time as when the fire is recorded.",
+  "history": [
+    {
+      "type": "WorkflowExecutionStarted",
+      "task_id": "workflow-task",
+      "created_at": "2026-03-01T10:00:00Z"
+    },
+    {
+      "type": "TimerStarted",
+      "task_id": "t1",
+      "attributes": {
+        "duration_ms": 1000
+      },
+      "created_at": "2026-03-01T10:00:01Z"
+    },
+    {
+      "type": "WorkflowUpdateAccepted",
+      "task_id": "update-1",
+      "attributes": {
+        "update_name": "set"
+      },
+      "created_at": "2026-03-01T10:00:01.400Z"
+    },
+    {
+      "type": "WorkflowUpdateCompleted",
+      "task_id": "update-1",
+      "attributes": {
+        "update_name": "set"
+      },
+      "created_at": "2026-03-01T10:00:01.600Z"
+    }
+  ],
+  "steps": [
+    {
+      "command": "update",
+      "expect": "none"
+    },
+    {
+      "command": "timer",
+      "duration_ms": 1000,
+      "expect": "replay"
+    },
+    {
+      "command": "timer_fired",
+      "timer": "t1",
+      "expect": "not_fired"
+    },
+    {
+      "command": "update",
+      "name": "set",
+      "expect": "completed"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T10:00:01.400Z"
+    }
+  ]
+}

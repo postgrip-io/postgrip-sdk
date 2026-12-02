@@ -1,0 +1,66 @@
+{
+  "description": "Overlapping updates recorded as Accepted(U1), Accepted(U2), Completed(U2), Completed(U1) replay in acceptance order, each moving the clock to its own accepted event.",
+  "history": [
+    {
+      "type": "WorkflowExecutionStarted",
+      "task_id": "workflow-task",
+      "created_at": "2026-03-01T11:00:00Z"
+    },
+    {
+      "type": "WorkflowUpdateAccepted",
+      "task_id": "update-1",
+      "attributes": {
+        "update_name": "first"
+      },
+      "created_at": "2026-03-01T11:00:01Z"
+    },
+    {
+      "type": "WorkflowUpdateAccepted",
+      "task_id": "update-2",
+      "attributes": {
+        "update_name": "second"
+      },
+      "created_at": "2026-03-01T11:00:02Z"
+    },
+    {
+      "type": "WorkflowUpdateCompleted",
+      "task_id": "update-2",
+      "attributes": {
+        "update_name": "second"
+      },
+      "created_at": "2026-03-01T11:00:03Z"
+    },
+    {
+      "type": "WorkflowUpdateCompleted",
+      "task_id": "update-1",
+      "attributes": {
+        "update_name": "first"
+      },
+      "created_at": "2026-03-01T11:00:04Z"
+    }
+  ],
+  "steps": [
+    {
+      "command": "update",
+      "name": "first",
+      "expect": "completed"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T11:00:01.000Z"
+    },
+    {
+      "command": "update",
+      "name": "second",
+      "expect": "completed"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T11:00:02.000Z"
+    },
+    {
+      "command": "update",
+      "expect": "none"
+    }
+  ]
+}

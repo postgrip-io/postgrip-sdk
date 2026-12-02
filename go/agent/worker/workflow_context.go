@@ -134,6 +134,15 @@ func (w *workflowContext) applyDurableUpdatesBefore(deferBoundary bool, limit in
 			}
 			continue
 		}
+		// A pending update suspends until it finishes, whether or not its
+		// handler is registered yet: its update task may still fail without
+		// running a handler, and then replay consumes it without one.
+		if !update.Completed {
+			if deferBoundary {
+				return nil
+			}
+			return workflow.NewSuspended("workflow replay reached pending update %s", update.Name)
+		}
 		if handler == nil {
 			if deferBoundary {
 				return nil
@@ -143,12 +152,6 @@ func (w *workflowContext) applyDurableUpdatesBefore(deferBoundary bool, limit in
 				"WorkflowDeterminismViolation",
 				update.Name,
 			)
-		}
-		if !update.Completed {
-			if deferBoundary {
-				return nil
-			}
-			return workflow.NewSuspended("workflow replay reached pending update %s", update.Name)
 		}
 		if !w.replay.ConsumeUpdate(update.TaskID) {
 			return failure.NewNonRetryable("workflow update replay cursor changed", "WorkflowDeterminismViolation")

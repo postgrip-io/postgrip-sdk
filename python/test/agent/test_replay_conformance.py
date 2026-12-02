@@ -17,6 +17,28 @@ def _clock_text(value: datetime | None) -> str:
     return f"{value:%Y-%m-%dT%H:%M:%S}.{value.microsecond // 1000:03d}Z"
 
 
+def _apply_fixture_update(test: unittest.TestCase, replay: WorkflowReplay, step: dict) -> str:
+    """Run an update step.
+
+    It reads the next update boundary the replay has reached, before the
+    ``TimerFired`` event of ``before_fire`` when one is named, and consumes it
+    when it is completed or failed.
+    """
+    limit = -1
+    if step.get("before_fire"):
+        limit = replay.timer_fired_index({"type": "TimerStarted", "task_id": step["before_fire"]})
+        test.assertGreaterEqual(limit, 0)
+    update = replay.next_update_before(limit)
+    if update is None:
+        return "none"
+    if step.get("name"):
+        test.assertEqual(update.name, step["name"])
+    if not update.completed and not update.failed:
+        return "pending"
+    replay.consume_update(update.task_id)
+    return "failed" if update.failed else "completed"
+
+
 class SharedReplayConformanceTests(unittest.TestCase):
     """The shared fixtures in test/fixtures/replay run unchanged in every SDK language."""
 
@@ -40,6 +62,8 @@ class SharedReplayConformanceTests(unittest.TestCase):
                                 replay.observe_timer_fired(started)
                         elif step["command"] == "cancellation":
                             outcome = "requested" if replay.is_cancellation_requested() else "not_requested"
+                        elif step["command"] == "update":
+                            outcome = _apply_fixture_update(self, replay, step)
                         elif step["command"] == "complete":
                             replay.check_body_consumed()
                             outcome = "ok"

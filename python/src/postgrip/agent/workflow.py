@@ -54,6 +54,8 @@ class _WorkflowRuntime:
     emit: Callable[[dict[str, Any]], Awaitable[None]]
     # The replay's logical clock; None means no start time is recorded.
     now: Callable[[], datetime | None] = lambda: None
+    # Applies the update boundaries replay has reached before a condition predicate is evaluated.
+    before_condition: Callable[[], None] = lambda: None
 
 
 class ContinueAsNewCommand(Exception):
@@ -163,6 +165,7 @@ async def sleep(delay: float | int | timedelta) -> None:
 
 async def condition(predicate: Callable[[], bool], timeout: float | int | timedelta | None = None) -> bool:
     runtime = _current_runtime()
+    runtime.before_condition()
     if predicate():
         return True
     timeout_ms = None if timeout is None else _duration_ms(timeout)

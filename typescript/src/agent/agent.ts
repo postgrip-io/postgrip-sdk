@@ -17,6 +17,7 @@ import type {
   ActivityInvocationPayload,
   ActivityOptions,
   ActivityRegistry,
+  CancellationScopeType,
   ChildWorkflowOptions,
   Task,
   TaskResult,
@@ -230,7 +231,7 @@ export class Agent {
       const workflowReplay = new WorkflowReplay(history, await this.readCommandOwners(history), task.created_at);
       replay = workflowReplay;
       this.leases.set(workflowReplay, lease);
-      const handlers = new WorkflowHandlers(workflowReplay);
+      const handlers = new WorkflowHandlers(workflowReplay, (message, cancellationScope) => new WorkflowBlocked(message, cancellationScope));
       // Preparation reads can outlast the lease; never start work it lost.
       if (lease.aborted) return;
       await this.emit(task.id, 'started', 'workflow', `started workflow ${workflowType}`, { workflowType });
@@ -242,13 +243,14 @@ export class Agent {
           workflowRunId,
           taskQueue: task.queue,
           workflowType,
-          executeActivity: (name, args, options) => this.executeActivityCommand(task, workflowReplay, name, args, options),
-          executeChild: (name, args, options) => this.executeChildWorkflowCommand(task, workflowReplay, name, args, options),
+          executeActivity: (name, args, options) => this.executeActivityCommand(task, workflowReplay, handlers, name, args, options),
+          executeChild: (name, args, options) => this.executeChildWorkflowCommand(task, workflowReplay, handlers, name, args, options),
           continueAsNew: (name, args, options) => {
             throw new ContinueAsNewCommand(name, args, options);
           },
-          sleep: (ms, cancellationScope) => this.executeTimerCommand(task, workflowReplay, ms, cancellationScope),
-          condition: (predicate, timeoutMs, cancellationScope) => this.executeConditionCommand(task, workflowReplay, predicate, timeoutMs, cancellationScope),
+          sleep: (ms, cancellationScope) => this.executeTimerCommand(task, workflowReplay, handlers, ms, cancellationScope),
+          condition: (predicate, timeoutMs, cancellationScope) => this.executeConditionCommand(task, workflowReplay, handlers, predicate, timeoutMs, cancellationScope),
+          beforeCondition: () => handlers.applyUpdates(false),
           cancellationRequested: () => workflowReplay.isCancellationRequested(),
           now: () => workflowReplay.now(),
           setSignalHandler: (name, handler) => handlers.setSignalHandler(name, handler),
@@ -361,7 +363,7 @@ export class Agent {
       const sourceTask = await this.connection.getTask<WorkflowPayload>(sourceWorkflow.task_id);
       const history = await this.workflowHistory(payload.workflowRunId ?? payload.workflowId);
       const replay = new WorkflowReplay(history, await this.readCommandOwners(history), sourceTask.created_at);
-      const handlers = new WorkflowHandlers(replay);
+      const handlers = new WorkflowHandlers(replay, (message) => new WorkflowQueryReady(message));
       if (lease.aborted) return;
       await this.emit(task.id, 'started', kind, `started ${kind} ${name}`, { workflowType: payload.workflowType });
       if (lease.aborted) return;
@@ -374,10 +376,11 @@ export class Agent {
           continueAsNew: () => {
             throw new WorkflowQueryReady('workflow continued as new');
           },
-          executeActivity: (name) => this.replayActivityForQuery(replay, name),
-          executeChild: (name) => this.replayChildForQuery(replay, name),
-          sleep: (ms) => this.replayTimerForQuery(replay, ms),
+          executeActivity: (name) => this.replayActivityForQuery(replay, handlers, name),
+          executeChild: (name) => this.replayChildForQuery(replay, handlers, name),
+          sleep: (ms) => this.replayTimerForQuery(replay, handlers, ms),
           condition: (predicate) => this.replayConditionForQuery(predicate),
+          beforeCondition: () => handlers.applyUpdates(false),
           cancellationRequested: () => replay.isCancellationRequested(),
           now: () => replay.now(),
           setSignalHandler: (name, handler) => handlers.setSignalHandler(name, handler),
@@ -507,26 +510,31 @@ export class Agent {
   private async executeActivityCommand(
     workflowTask: Task<WorkflowPayload>,
     replay: WorkflowReplay,
+    handlers: WorkflowHandlers,
     name: string,
     args: unknown[],
     options: ActivityOptions,
   ): Promise<unknown> {
+    handlers.applyUpdates(true, options.cancellationScope);
     this.throwIfCancelled(replay, options.cancellationScope);
     const scheduled = replayCommand(() => replay.nextActivity(name));
     this.throwIfCancelled(replay, options.cancellationScope);
     if (scheduled?.task_id) {
-      const task = await this.connection.getTask<ActivityInvocationPayload>(scheduled.task_id);
-      if (task.state === 'succeeded') return task.result?.value;
-      if (task.state === 'failed') {
-        if (replay.isActivityCanceled(scheduled)) {
-          throw new CancelledFailure(replay.activityCancellationReason(scheduled));
+      const taskId = scheduled.task_id;
+      return afterReplayedCommand(handlers, async () => {
+        const task = await this.connection.getTask<ActivityInvocationPayload>(taskId);
+        if (task.state === 'succeeded') return task.result?.value;
+        if (task.state === 'failed') {
+          if (replay.isActivityCanceled(scheduled)) {
+            throw new CancelledFailure(replay.activityCancellationReason(scheduled));
+          }
+          if (replay.hasActivityRetryScheduled(scheduled)) {
+            return this.executeActivityCommand(workflowTask, replay, handlers, name, args, options);
+          }
+          throw ApplicationFailure.create({ message: task.error ?? 'activity failed', type: 'ActivityFailure' });
         }
-        if (replay.hasActivityRetryScheduled(scheduled)) {
-          return this.executeActivityCommand(workflowTask, replay, name, args, options);
-        }
-        throw ApplicationFailure.create({ message: task.error ?? 'activity failed', type: 'ActivityFailure' });
-      }
-      throw new WorkflowBlocked(`waiting for activity ${name}`, options.cancellationScope);
+        throw new WorkflowBlocked(`waiting for activity ${name}`, options.cancellationScope);
+      });
     }
     await this.scheduleInOrder(replay, () => this.connection.enqueueTask<ActivityInvocationPayload>({
       type: `activity:${name}`,
@@ -550,18 +558,21 @@ export class Agent {
   private async executeTimerCommand(
     workflowTask: Task<WorkflowPayload>,
     replay: WorkflowReplay,
+    handlers: WorkflowHandlers,
     durationMs: number,
     cancellationScope: 'cancellable' | 'non_cancellable' = 'cancellable',
   ): Promise<void> {
+    handlers.applyUpdates(true, cancellationScope);
     this.throwIfCancelled(replay, cancellationScope);
     const started = replayCommand(() => replay.nextTimer(durationMs));
     this.throwIfCancelled(replay, cancellationScope);
     if (started?.task_id) {
-      if (replay.isTimerFired(started)) {
+      return afterReplayedCommand(handlers, async () => {
+        const firedIndex = replay.timerFiredIndex(started);
+        if (firedIndex < 0) throw new WorkflowBlocked('waiting for timer', cancellationScope);
+        handlers.beforeTimerFired(firedIndex, cancellationScope);
         replay.observeTimerFired(started);
-        return;
-      }
-      throw new WorkflowBlocked('waiting for timer', cancellationScope);
+      });
     }
     const normalizedDurationMs = Math.max(0, Math.round(durationMs));
     const timerId = crypto.randomUUID();
@@ -585,24 +596,28 @@ export class Agent {
   private async executeChildWorkflowCommand(
     workflowTask: Task<WorkflowPayload>,
     replay: WorkflowReplay,
+    handlers: WorkflowHandlers,
     workflowType: string,
     args: unknown[],
     options: ChildWorkflowOptions,
   ): Promise<unknown> {
+    handlers.applyUpdates(true, options.cancellationScope);
     this.throwIfCancelled(replay, options.cancellationScope);
     const started = replayCommand(() => replay.nextChild(workflowType));
     this.throwIfCancelled(replay, options.cancellationScope);
     if (started) {
-      const childWorkflowId = childWorkflowIdFromEvent(started);
-      if (!childWorkflowId) {
-        throw ApplicationFailure.nonRetryable('child workflow history is missing child workflow ID', 'InvalidChildWorkflowHistory');
-      }
-      const child = await this.connection.getWorkflow(childWorkflowRunIdFromEvent(started) ?? childWorkflowId);
-      if (child.state === 'succeeded') return child.result?.value;
-      if (child.state === 'failed') {
-        throw ApplicationFailure.create({ message: child.error ?? 'child workflow failed', type: 'ChildWorkflowFailure' });
-      }
-      throw new WorkflowBlocked(`waiting for child workflow ${workflowType}`, options.cancellationScope);
+      return afterReplayedCommand(handlers, async () => {
+        const childWorkflowId = childWorkflowIdFromEvent(started);
+        if (!childWorkflowId) {
+          throw ApplicationFailure.nonRetryable('child workflow history is missing child workflow ID', 'InvalidChildWorkflowHistory');
+        }
+        const child = await this.connection.getWorkflow(childWorkflowRunIdFromEvent(started) ?? childWorkflowId);
+        if (child.state === 'succeeded') return child.result?.value;
+        if (child.state === 'failed') {
+          throw ApplicationFailure.create({ message: child.error ?? 'child workflow failed', type: 'ChildWorkflowFailure' });
+        }
+        throw new WorkflowBlocked(`waiting for child workflow ${workflowType}`, options.cancellationScope);
+      });
     }
     const childWorkflowId = options.workflowId ?? crypto.randomUUID();
     await this.scheduleInOrder(replay, () => this.connection.enqueueTask<WorkflowPayload>({
@@ -629,16 +644,18 @@ export class Agent {
   private async executeConditionCommand(
     workflowTask: Task<WorkflowPayload>,
     replay: WorkflowReplay,
+    handlers: WorkflowHandlers,
     predicate: () => boolean,
     timeoutMs?: number,
     cancellationScope: 'cancellable' | 'non_cancellable' = 'cancellable',
   ): Promise<boolean> {
+    handlers.applyUpdates(false);
     this.throwIfCancelled(replay, cancellationScope);
     if (predicate()) return true;
     if (timeoutMs == null) {
       throw new WorkflowBlocked('waiting for condition', cancellationScope);
     }
-    await this.executeTimerCommand(workflowTask, replay, timeoutMs, cancellationScope);
+    await this.executeTimerCommand(workflowTask, replay, handlers, timeoutMs, cancellationScope);
     return predicate();
   }
 
@@ -701,54 +718,67 @@ export class Agent {
     }
   }
 
-  private async replayActivityForQuery(replay: WorkflowReplay, name: string): Promise<unknown> {
+  private async replayActivityForQuery(replay: WorkflowReplay, handlers: WorkflowHandlers, name: string): Promise<unknown> {
+    handlers.applyUpdates(true);
     if (replay.isCancellationRequested()) throw new WorkflowQueryReady('workflow cancelled');
     const scheduled = replayCommand(() => replay.nextActivity(name));
     if (replay.isCancellationRequested()) throw new WorkflowQueryReady('workflow cancelled');
     if (!scheduled?.task_id) {
       throw new WorkflowQueryReady();
     }
-    const task = await this.connection.getTask<ActivityInvocationPayload>(scheduled.task_id);
-    if (task.state === 'succeeded') return task.result?.value;
-    if (task.state === 'failed') {
-      if (replay.isActivityCanceled(scheduled)) {
-        throw new WorkflowQueryReady('activity cancelled');
+    const taskId = scheduled.task_id;
+    return afterReplayedCommand(handlers, async () => {
+      const task = await this.connection.getTask<ActivityInvocationPayload>(taskId);
+      if (task.state === 'succeeded') return task.result?.value;
+      if (task.state === 'failed') {
+        if (replay.isActivityCanceled(scheduled)) {
+          throw new WorkflowQueryReady('activity cancelled');
+        }
+        if (replay.hasActivityRetryScheduled(scheduled)) {
+          return this.replayActivityForQuery(replay, handlers, name);
+        }
+        throw ApplicationFailure.create({ message: task.error ?? 'activity failed', type: 'ActivityFailure' });
       }
-      if (replay.hasActivityRetryScheduled(scheduled)) {
-        return this.replayActivityForQuery(replay, name);
-      }
-      throw ApplicationFailure.create({ message: task.error ?? 'activity failed', type: 'ActivityFailure' });
-    }
-    throw new WorkflowQueryReady(`waiting for activity ${name}`);
+      throw new WorkflowQueryReady(`waiting for activity ${name}`);
+    });
   }
 
-  private async replayTimerForQuery(replay: WorkflowReplay, durationMs: number): Promise<void> {
+  private async replayTimerForQuery(replay: WorkflowReplay, handlers: WorkflowHandlers, durationMs: number): Promise<void> {
+    handlers.applyUpdates(true);
     if (replay.isCancellationRequested()) throw new WorkflowQueryReady('workflow cancelled');
     const started = replayCommand(() => replay.nextTimer(durationMs));
     if (replay.isCancellationRequested()) throw new WorkflowQueryReady('workflow cancelled');
-    if (!started?.task_id || !replay.isTimerFired(started)) {
+    if (!started?.task_id) {
       throw new WorkflowQueryReady('waiting for timer');
     }
-    replay.observeTimerFired(started);
+    return afterReplayedCommand(handlers, async () => {
+      const firedIndex = replay.timerFiredIndex(started);
+      if (firedIndex < 0) throw new WorkflowQueryReady('waiting for timer');
+      handlers.beforeTimerFired(firedIndex);
+      replay.observeTimerFired(started);
+    });
   }
 
-  private async replayChildForQuery(replay: WorkflowReplay, name: string): Promise<unknown> {
+  private async replayChildForQuery(replay: WorkflowReplay, handlers: WorkflowHandlers, name: string): Promise<unknown> {
+    handlers.applyUpdates(true);
     if (replay.isCancellationRequested()) throw new WorkflowQueryReady('workflow cancelled');
     const started = replayCommand(() => replay.nextChild(name));
     if (replay.isCancellationRequested()) throw new WorkflowQueryReady('workflow cancelled');
     if (!started) {
       throw new WorkflowQueryReady();
     }
-    const childWorkflowId = childWorkflowIdFromEvent(started);
-    if (!childWorkflowId) {
-      throw ApplicationFailure.nonRetryable('child workflow history is missing child workflow ID', 'InvalidChildWorkflowHistory');
-    }
-    const child = await this.connection.getWorkflow(childWorkflowRunIdFromEvent(started) ?? childWorkflowId);
-    if (child.state === 'succeeded') return child.result?.value;
-    if (child.state === 'failed') {
-      throw ApplicationFailure.create({ message: child.error ?? 'child workflow failed', type: 'ChildWorkflowFailure' });
-    }
-    throw new WorkflowQueryReady(`waiting for child workflow ${name}`);
+    return afterReplayedCommand(handlers, async () => {
+      const childWorkflowId = childWorkflowIdFromEvent(started);
+      if (!childWorkflowId) {
+        throw ApplicationFailure.nonRetryable('child workflow history is missing child workflow ID', 'InvalidChildWorkflowHistory');
+      }
+      const child = await this.connection.getWorkflow(childWorkflowRunIdFromEvent(started) ?? childWorkflowId);
+      if (child.state === 'succeeded') return child.result?.value;
+      if (child.state === 'failed') {
+        throw ApplicationFailure.create({ message: child.error ?? 'child workflow failed', type: 'ChildWorkflowFailure' });
+      }
+      throw new WorkflowQueryReady(`waiting for child workflow ${name}`);
+    });
   }
 
   private async replayConditionForQuery(predicate: () => boolean): Promise<boolean> {
@@ -917,14 +947,19 @@ class WorkflowQueryReady extends Error {
 }
 
 /**
- * Per-invocation handler registries. Replay supplies the recorded signal and
- * update arguments; the runtime owns the handlers and invokes them.
+ * Per-invocation handler registries. Replay supplies the recorded signal
+ * arguments and update boundaries; the runtime owns the handlers and invokes
+ * them. `suspend` builds the error that stops this invocation at a pending
+ * update: a blocked workflow task, or a ready query or update replay.
  */
 class WorkflowHandlers {
   private readonly queryHandlers = new Map<string, (...args: unknown[]) => unknown>();
   private readonly updateHandlers = new Map<string, (...args: unknown[]) => unknown>();
 
-  constructor(private readonly replay: WorkflowReplay) {}
+  constructor(
+    private readonly replay: WorkflowReplay,
+    private readonly suspend: (message: string, cancellationScope?: CancellationScopeType) => Error,
+  ) {}
 
   setSignalHandler(name: string, handler: (...args: unknown[]) => unknown): void {
     for (const args of this.replay.signalArgs(name)) {
@@ -942,14 +977,111 @@ class WorkflowHandlers {
 
   setUpdateHandler(name: string, handler: (...args: unknown[]) => unknown): void {
     this.updateHandlers.set(name, handler);
-    for (const args of this.replay.completedUpdateArgs(name)) {
-      handler(...args);
-    }
+    // Code after registration observes the updates replay has reached.
+    this.applyUpdates(false);
   }
 
   updateHandler(name: string): ((...args: unknown[]) => unknown) | undefined {
     return this.updateHandlers.get(name);
   }
+
+  /**
+   * Applies, in history order, the update boundaries replay has reached: those
+   * before the body's earliest unconsumed command and, when `limit` is
+   * non-negative, before that history index. A failed update is consumed
+   * without running its handler. A completed update consumes its boundary,
+   * which moves the clock to it, and runs its handler as the owner of its own
+   * commands. The handler is invoked as the previous release invoked it: an
+   * `async` handler runs synchronously up to its first `await` and is not
+   * awaited.
+   *
+   * Strict application runs before each command: a pending update stops the
+   * invocation there, and a completed update whose handler is not registered is
+   * a determinism error. Deferred application runs after a replayed command, on
+   * handler registration and before a `condition` predicate, and stops without
+   * error at either so later code can register the handler.
+   */
+  applyUpdates(strict: boolean, cancellationScope?: CancellationScopeType, limit = -1): void {
+    // A handler's own commands never apply later boundaries; that would run a
+    // later update inside an earlier one.
+    if (this.replay.handlerActive()) return;
+    for (;;) {
+      const update = this.replay.nextUpdateBefore(limit);
+      if (!update) return;
+      if (update.failed) {
+        this.replay.consumeUpdate(update.taskId);
+        continue;
+      }
+      if (!update.completed) {
+        if (!strict) return;
+        throw this.suspend(`workflow replay reached pending update ${update.name}`, cancellationScope);
+      }
+      const handler = this.updateHandlers.get(update.name);
+      if (!handler) {
+        if (!strict) return;
+        throw determinismViolation(this.replay.missingUpdateHandler(update).message);
+      }
+      this.replay.consumeUpdate(update.taskId);
+      const restore = this.replay.enterOwner(update.taskId, false);
+      let raised = false;
+      let error: unknown;
+      try {
+        handler(...update.args);
+      } catch (thrown) {
+        raised = true;
+        error = thrown;
+      } finally {
+        restore();
+      }
+      // Control-flow errors propagate unchanged; only a handler that returned
+      // or raised an application error is checked for commands it left over.
+      if (raised && (this.replay.determinismError || isReplayControlError(error))) throw error;
+      replayCommand(() => this.replay.checkOwnerConsumed(update.taskId));
+      if (raised) throw error;
+    }
+  }
+
+  /**
+   * Before a replayed timer resolves as fired, applies the update boundaries
+   * recorded before its `TimerFired` event, so their handlers observe the same
+   * time whether or not the fire was recorded when they replayed. A pending
+   * update recorded before the fire whose handler is registered stops the
+   * invocation instead, so its live handler runs at the time its completed
+   * replay later observes.
+   */
+  beforeTimerFired(firedIndex: number, cancellationScope?: CancellationScopeType): void {
+    if (this.replay.handlerActive()) return;
+    this.applyUpdates(false, cancellationScope, firedIndex);
+    const pending = this.replay.nextUpdateBefore(firedIndex);
+    if (pending && !pending.completed && !pending.failed && this.updateHandlers.has(pending.name)) {
+      throw this.suspend(`workflow replay reached pending update ${pending.name}`, cancellationScope);
+    }
+  }
+}
+
+/** Errors that stop or fail an invocation rather than count as a handler's application outcome. */
+function isReplayControlError(error: unknown): boolean {
+  return error instanceof WorkflowBlocked
+    || error instanceof WorkflowQueryReady
+    || error instanceof CancelledFailure
+    || error instanceof LeaseLost;
+}
+
+/**
+ * Resolves a replayed command, then applies, in deferred mode, the update
+ * boundaries its consumption reached, whatever the command's outcome. An error
+ * from applying them takes precedence over the command's own.
+ */
+async function afterReplayedCommand<T>(handlers: WorkflowHandlers, resolve: () => Promise<T>): Promise<T> {
+  let value: T;
+  try {
+    value = await resolve();
+  } catch (error) {
+    handlers.applyUpdates(false);
+    throw error;
+  }
+  handlers.applyUpdates(false);
+  return value;
 }
 
 function throwIfNondeterministic(replay: WorkflowReplay): void {

@@ -469,9 +469,12 @@ class PythonSdkTests(unittest.TestCase):
                 return await workflow.execute_activity("B")
 
         connection = FakeConnection()
+        # The failed update is consumed without running a handler, so the body
+        # reaches its own command past the update's boundary.
         connection.histories["run-1"] = [
             {"type": "WorkflowUpdateAccepted", "task_id": "update-1", "attributes": {"update_name": "U"}},
             {"type": "ActivityTaskScheduled", "task_id": "activity-update", "attributes": {"activity_type": "B"}},
+            {"type": "WorkflowUpdateFailed", "task_id": "update-1", "attributes": {"update_name": "U"}},
         ]
         connection.tasks["activity-update"] = {"id": "activity-update", "state": "succeeded", "payload": {"workflowTaskId": "update-1"}}
         self._run_owned(BodyWorkflow, connection)

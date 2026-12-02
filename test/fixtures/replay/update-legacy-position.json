@@ -1,0 +1,76 @@
+{
+  "description": "A legacy completion-only update sits at its earliest owned command, so it applies before the body command recorded after that, its handler replays through the command it issued, and the clock moves to that command's time.",
+  "history": [
+    {
+      "type": "WorkflowExecutionStarted",
+      "task_id": "workflow-task",
+      "created_at": "2026-03-01T09:00:00Z"
+    },
+    {
+      "type": "ActivityTaskScheduled",
+      "task_id": "legacy-activity",
+      "attributes": {
+        "activity_type": "L"
+      },
+      "created_at": "2026-03-01T09:00:01Z"
+    },
+    {
+      "type": "ActivityTaskScheduled",
+      "task_id": "body-activity",
+      "attributes": {
+        "activity_type": "A"
+      },
+      "created_at": "2026-03-01T09:00:02Z"
+    },
+    {
+      "type": "WorkflowUpdateCompleted",
+      "task_id": "legacy-1",
+      "attributes": {
+        "update_name": "legacy"
+      },
+      "created_at": "2026-03-01T09:00:03Z"
+    }
+  ],
+  "owners": {
+    "legacy-activity": "legacy-1"
+  },
+  "steps": [
+    {
+      "command": "update",
+      "name": "legacy",
+      "expect": "completed"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T09:00:01.000Z"
+    },
+    {
+      "command": "activity",
+      "name": "L",
+      "owner": "legacy-1",
+      "expect": "replay"
+    },
+    {
+      "command": "handler_done",
+      "owner": "legacy-1",
+      "expect": "ok"
+    },
+    {
+      "command": "activity",
+      "name": "A",
+      "expect": "replay"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T09:00:02.000Z"
+    },
+    {
+      "command": "update",
+      "expect": "none"
+    },
+    {
+      "command": "complete",
+      "expect": "ok"
+    }
+  ]
+}

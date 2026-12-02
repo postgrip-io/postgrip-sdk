@@ -51,13 +51,14 @@ wall time, as a new `Date` on each `workflowInfo()` call. It starts at the
 workflow's `WorkflowExecutionStarted` event (or, when history has none, the
 workflow task's `created_at`) and moves forward, never back, to the recorded
 time of each command the replay consumes, each fired timer the workflow
-resolves and the cancellation request once observed. Values are UTC with
-millisecond precision, so every replay of the same history observes the same
-time at the same point and takes the same time-dependent branch. Activity and
-child outcomes and signals do not move it: after them it still shows the latest
-consumed event. Completed updates replay when their handler is registered, so a
-replayed handler sees the time at that point; Go, which applies updates at their
-recorded position, also moves its clock to them. Without any recorded start time
+resolves, each update boundary applied and the cancellation request once
+observed. An update recorded before a timer's fire applies first, at its own
+time; while such an update is still pending, replay stops at it instead of
+resolving the timer. Values are UTC with millisecond precision, so every replay
+of the same history observes the same time at the same point and takes the
+same time-dependent branch, as in Go and Python. Activity and child outcomes and
+signals do not move it: after them it still shows the latest consumed event.
+Without any recorded start time
 it is `0001-01-01T00:00:00.000Z`. A new timer's deadline is scheduled from wall
 time. Workflows that need the current wall time call an activity.
 
@@ -189,6 +190,19 @@ export async function chatWorkflow(): Promise<string[]> {
 ```
 
 `condition(predicate, timeoutMs?)` is the durable equivalent of polling: it suspends until the predicate is true, with the runtime service redelivering the task on every relevant history event.
+
+On replay, each completed update runs its handler with its recorded arguments at
+its position in history: after the commands recorded before it have replayed,
+and before any command recorded after it. Registering a handler applies the
+updates replay has already reached, as do each replayed command and each
+`condition` check, so a handler registered at the top of the workflow sees the
+updates recorded before the first command. A failed update is skipped. Before
+the next command, an update that is still pending blocks the workflow task until
+it finishes, and a completed update whose handler is not registered by then is
+a `WorkflowDeterminismViolation`. A replayed handler is called the way it was
+first called: an `async` handler runs up to its first `await` and is not
+awaited. A recorded cancellation is observed only after the updates recorded
+before it have applied.
 
 From the client side, signals / queries / updates are sent through the workflow handle:
 
