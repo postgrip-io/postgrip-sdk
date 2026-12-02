@@ -15,6 +15,23 @@ export class DeterminismError extends Error {
 const COMMAND_TYPES = new Set(['ActivityTaskScheduled', 'TimerStarted', 'ChildWorkflowExecutionStarted']);
 const UPDATE_ACCEPTED = 'WorkflowUpdateAccepted';
 const UPDATE_TERMINAL_TYPES = new Set(['WorkflowUpdateCompleted', 'WorkflowUpdateFailed']);
+const WORKFLOW_STARTED = 'WorkflowExecutionStarted';
+const RFC3339 = /^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})?$/;
+
+/**
+ * The millisecond-precision UTC instant, as epoch milliseconds, of a history
+ * or task timestamp. Every SDK exposes the same instant for the same event, so
+ * sub-millisecond digits are truncated and a timestamp without an offset is
+ * UTC. Unparseable or absent values return undefined.
+ */
+export function logicalTime(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const match = RFC3339.exec(value.trim());
+  if (!match) return undefined;
+  const [, dateTime, fraction = '', zone = 'Z'] = match;
+  const millis = Date.parse(`${dateTime.replace(/[t ]/, 'T')}.${fraction.slice(0, 3).padEnd(3, '0')}${zone.toUpperCase()}`);
+  return Number.isNaN(millis) ? undefined : millis;
+}
 
 /**
  * Maps a command event's `task_id` to the task that issued the command: the
@@ -83,7 +100,20 @@ export class WorkflowReplay {
   /** The first determinism error raised; a caught one still fails the task. */
   determinismError: DeterminismError | undefined;
 
-  constructor(history: WorkflowHistoryEvent[], owners: CommandOwners = {}) {
+  /**
+   * The workflow's logical time in epoch milliseconds. It starts at the
+   * workflow start event and moves forward only to the times of history events
+   * the replay consumes, so every replay of the same history observes the same
+   * values.
+   */
+  private clock: number | undefined;
+
+  /**
+   * Builds replay state from history and the command owners the Agent read.
+   * `startedAt` is the source workflow task's `created_at`, the logical clock's
+   * start when history has no `WorkflowExecutionStarted` event.
+   */
+  constructor(history: WorkflowHistoryEvent[], owners: CommandOwners = {}, startedAt?: string) {
     const updateTasks = new Set(
       history
         .filter((event) => event.task_id && (event.type === UPDATE_ACCEPTED || UPDATE_TERMINAL_TYPES.has(event.type)))
@@ -108,6 +138,33 @@ export class WorkflowReplay {
     this.cancellationIndex = history.findIndex((event) => event.type === 'WorkflowCancellationRequested');
     this.cancellation = history[this.cancellationIndex];
     this.history = history;
+    const start = history.find((event) => event.type === WORKFLOW_STARTED);
+    this.clock = start ? logicalTime(start.created_at) : logicalTime(startedAt);
+  }
+
+  /**
+   * The logical time in UTC milliseconds as a new `Date`, or undefined without
+   * a start time. Wall time, live task state and history events the replay has
+   * not consumed never change it.
+   */
+  now(): Date | undefined {
+    return this.clock === undefined ? undefined : new Date(this.clock);
+  }
+
+  /** Moves the clock to the fire time when the workflow resolves a fired timer. */
+  observeTimerFired(timerStarted: WorkflowHistoryEvent): void {
+    this.advance(this.history.findIndex((event) => (
+      event.type === 'TimerFired'
+      && event.task_id != null
+      && event.task_id === timerStarted.task_id
+    )));
+  }
+
+  /** Moves the clock forward to the time of the history event at index; never backwards. */
+  private advance(index: number): void {
+    if (index < 0) return;
+    const value = logicalTime(this.history[index]?.created_at);
+    if (value !== undefined && (this.clock === undefined || value > this.clock)) this.clock = value;
   }
 
   private readonly history: WorkflowHistoryEvent[];
@@ -119,6 +176,7 @@ export class WorkflowReplay {
       throw this.fail(`activity command changed at index ${cursor.activities + 1}: history=${String(event.attributes?.activity_type)} replay=${activityType}`);
     }
     if (event) {
+      this.advance(cursor.events[cursor.next].index);
       cursor.activities += 1;
       cursor.next += 1;
     }
@@ -133,6 +191,7 @@ export class WorkflowReplay {
       throw this.fail(`timer command changed at index ${cursor.timers + 1}: history=${historyDuration} replay=${Math.round(durationMs)}`);
     }
     if (event) {
+      this.advance(cursor.events[cursor.next].index);
       cursor.timers += 1;
       cursor.next += 1;
     }
@@ -146,6 +205,7 @@ export class WorkflowReplay {
       throw this.fail(`child workflow command changed at index ${cursor.children + 1}: history=${String(event.attributes?.workflow_type)} replay=${workflowType}`);
     }
     if (event) {
+      this.advance(cursor.events[cursor.next].index);
       cursor.children += 1;
       cursor.next += 1;
     }
@@ -262,9 +322,6 @@ export class WorkflowReplay {
     return typeof reason === 'string' && reason ? reason : 'activity cancellation requested';
   }
 
-
-
-
   /** Recorded arguments of every signal with this name, in history order. */
   signalArgs(name: string): unknown[][] {
     return this.signals
@@ -290,7 +347,10 @@ export class WorkflowReplay {
     const next = cursor.events[cursor.next];
     // Never skip a recorded command to enter cancellation cleanup. In particular,
     // post-cancellation cleanup commands must not hide an already-visible request.
-    return next === undefined || next.index > this.cancellationIndex;
+    const observed = next === undefined || next.index > this.cancellationIndex;
+    // Observing the request moves the clock to its time.
+    if (observed) this.advance(this.cancellationIndex);
+    return observed;
   }
 
   cancellationReason(): string {

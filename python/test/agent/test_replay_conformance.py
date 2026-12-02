@@ -2,11 +2,19 @@ from __future__ import annotations
 
 import json
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from postgrip.agent._replay import DeterminismError, WorkflowReplay, ownership_candidates
 
 FIXTURES = Path(__file__).resolve().parents[3] / "test" / "fixtures" / "replay"
+
+
+def _clock_text(value: datetime | None) -> str:
+    """The fixtures' clock form, shared with Go and TypeScript: UTC with milliseconds."""
+    if value is None:
+        return "none"
+    return f"{value:%Y-%m-%dT%H:%M:%S}.{value.microsecond // 1000:03d}Z"
 
 
 class SharedReplayConformanceTests(unittest.TestCase):
@@ -18,12 +26,21 @@ class SharedReplayConformanceTests(unittest.TestCase):
         for path in files:
             with self.subTest(fixture=path.name):
                 fixture = json.loads(path.read_text(encoding="utf-8"))
-                replay = WorkflowReplay(fixture["history"], fixture.get("owners"))
+                replay = WorkflowReplay(fixture["history"], fixture.get("owners"), started_at=fixture.get("started_at"))
                 for index, step in enumerate(fixture["steps"]):
                     owner = step.get("owner")
                     restore = replay.enter_owner(owner, step.get("live", False)) if owner else (lambda: None)
                     try:
-                        if step["command"] == "complete":
+                        if step["command"] == "now":
+                            outcome = _clock_text(replay.now())
+                        elif step["command"] == "timer_fired":
+                            started = {"type": "TimerStarted", "task_id": step["timer"]}
+                            outcome = "fired" if replay.is_timer_fired(started) else "not_fired"
+                            if outcome == "fired":
+                                replay.observe_timer_fired(started)
+                        elif step["command"] == "cancellation":
+                            outcome = "requested" if replay.is_cancellation_requested() else "not_requested"
+                        elif step["command"] == "complete":
                             replay.check_body_consumed()
                             outcome = "ok"
                         elif step["command"] == "handler_done":

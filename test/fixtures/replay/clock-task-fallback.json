@@ -1,0 +1,20 @@
+{
+  "description": "Without a WorkflowExecutionStarted event the clock starts at the source workflow task's created_at, in UTC milliseconds, and a new command does not move it.",
+  "started_at": "2026-03-01T10:30:00.987654+01:00",
+  "history": [],
+  "steps": [
+    {
+      "command": "now",
+      "expect": "2026-03-01T09:30:00.987Z"
+    },
+    {
+      "command": "activity",
+      "name": "A",
+      "expect": "new"
+    },
+    {
+      "command": "now",
+      "expect": "2026-03-01T09:30:00.987Z"
+    }
+  ]
+}

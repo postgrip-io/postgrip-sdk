@@ -458,8 +458,10 @@ and `python/docs` `workflow-runtime.md`) in the same PR.
    segment, with shared fixtures.
 4. **Logical clock.** Add the replay clock to Go, Python and TypeScript.
    Go and Python are delivered by
-   [workflow logical time](workflow-logical-time-20261201.md); TypeScript's
-   `workflowInfo().now` remains proposed.
+   [workflow logical time](workflow-logical-time-20261201.md), and TypeScript's
+   `workflowInfo().now` with shared fixture clock steps by
+   [TypeScript workflow time](typescript-workflow-time-20261201.md). Clock
+   advancement to update boundaries in TypeScript and Python follows slice 3.
 5. **Introspection.** Report Python replay state.
 
 ## Acceptance

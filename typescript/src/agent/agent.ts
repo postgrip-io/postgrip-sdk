@@ -219,7 +219,7 @@ export class Agent {
       const workflowId = task.payload?.workflowId ?? task.id;
       const workflowRunId = task.payload?.runId ?? workflowId;
       const history = await this.workflowHistory(workflowRunId);
-      const workflowReplay = new WorkflowReplay(history, await this.readCommandOwners(history));
+      const workflowReplay = new WorkflowReplay(history, await this.readCommandOwners(history), task.created_at);
       replay = workflowReplay;
       this.leases.set(workflowReplay, lease);
       const handlers = new WorkflowHandlers(workflowReplay);
@@ -242,6 +242,7 @@ export class Agent {
           sleep: (ms, cancellationScope) => this.executeTimerCommand(task, workflowReplay, ms, cancellationScope),
           condition: (predicate, timeoutMs, cancellationScope) => this.executeConditionCommand(task, workflowReplay, predicate, timeoutMs, cancellationScope),
           cancellationRequested: () => workflowReplay.isCancellationRequested(),
+          now: () => workflowReplay.now(),
           setSignalHandler: (name, handler) => handlers.setSignalHandler(name, handler),
           setQueryHandler: (name, handler) => handlers.setQueryHandler(name, handler),
           setUpdateHandler: (name, handler) => handlers.setUpdateHandler(name, handler),
@@ -351,7 +352,7 @@ export class Agent {
       const sourceWorkflow = await this.connection.getWorkflow(payload.workflowRunId ?? payload.workflowId);
       const sourceTask = await this.connection.getTask<WorkflowPayload>(sourceWorkflow.task_id);
       const history = await this.workflowHistory(payload.workflowRunId ?? payload.workflowId);
-      const replay = new WorkflowReplay(history, await this.readCommandOwners(history));
+      const replay = new WorkflowReplay(history, await this.readCommandOwners(history), sourceTask.created_at);
       const handlers = new WorkflowHandlers(replay);
       if (lease.aborted) return;
       await this.emit(task.id, 'started', kind, `started ${kind} ${name}`, { workflowType: payload.workflowType });
@@ -370,6 +371,7 @@ export class Agent {
           sleep: (ms) => this.replayTimerForQuery(replay, ms),
           condition: (predicate) => this.replayConditionForQuery(predicate),
           cancellationRequested: () => replay.isCancellationRequested(),
+          now: () => replay.now(),
           setSignalHandler: (name, handler) => handlers.setSignalHandler(name, handler),
           setQueryHandler: (name, handler) => handlers.setQueryHandler(name, handler),
           setUpdateHandler: (name, handler) => handlers.setUpdateHandler(name, handler),
@@ -547,7 +549,10 @@ export class Agent {
     const started = replayCommand(() => replay.nextTimer(durationMs));
     this.throwIfCancelled(replay, cancellationScope);
     if (started?.task_id) {
-      if (replay.isTimerFired(started)) return;
+      if (replay.isTimerFired(started)) {
+        replay.observeTimerFired(started);
+        return;
+      }
       throw new WorkflowBlocked('waiting for timer', cancellationScope);
     }
     const normalizedDurationMs = Math.max(0, Math.round(durationMs));
@@ -716,6 +721,7 @@ export class Agent {
     if (!started?.task_id || !replay.isTimerFired(started)) {
       throw new WorkflowQueryReady('waiting for timer');
     }
+    replay.observeTimerFired(started);
   }
 
   private async replayChildForQuery(replay: WorkflowReplay, name: string): Promise<unknown> {
