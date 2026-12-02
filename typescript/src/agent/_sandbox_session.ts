@@ -83,7 +83,9 @@ export class SandboxSession {
     });
     this.closed = new Promise((resolve) => {
       socket.addEventListener('close', (event) => {
-        this.reportedExitCode = sandboxExecExitCode(event.code);
+        // After an unread overflow the output is incomplete, so a process exit
+        // status the peer sent while the SDK was closing does not describe it.
+        this.reportedExitCode = this.overflowed ? undefined : sandboxExecExitCode(event.code);
         resolve(this.reportedExitCode);
       }, { once: true });
     });

@@ -772,6 +772,17 @@ describe('sandbox session output delivery', () => {
     expect(received).toEqual([]);
     expect(socket.close).toHaveBeenCalledOnce();
   });
+
+  it('reports no exit status after unread output overflowed', async () => {
+    const socket = new FakeSocket();
+    const session = new SandboxSession(socket as unknown as WebSocket);
+    socket.deliver(new ArrayBuffer(SANDBOX_SESSION_MAX_UNREAD_OUTPUT_BYTES + 1));
+    // The process's exit close was already in flight when the SDK closed.
+    const close = new Event('close');
+    Object.defineProperty(close, 'code', { value: SANDBOX_EXEC_CLOSE_STATUS_BASE });
+    socket.dispatchEvent(close);
+    await expect(session.exitCode()).resolves.toBeUndefined();
+  });
 });
 
 describe('sandbox module ownership', () => {

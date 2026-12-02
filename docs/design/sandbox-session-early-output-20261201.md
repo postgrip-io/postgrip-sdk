@@ -42,11 +42,12 @@ the code trace.
 - Held output is bounded at 64 MiB
   (`SANDBOX_SESSION_MAX_UNREAD_OUTPUT_BYTES`, internal to the session
   adapter). A message that would exceed it releases the held output and closes
-  the socket; `exitCode` then resolves `undefined`, as for any transport close.
-  Messages arriving while it closes are ignored and no handler receives
-  output from that session. Dropping output instead would hand a later handler
-  a stream with a silent gap. After the first handler registers nothing is held, so `openSession`
-  callers keep owning the memory of what they stream.
+  the socket; `exitCode` then resolves `undefined`, as for any transport close,
+  even when the process's exit status was already in flight. Messages
+  arriving while it closes are ignored and no handler receives output from
+  that session. Dropping output instead would hand a later handler a stream
+  with a silent gap. After the first handler registers nothing is held, so
+  `openSession` callers keep owning the memory of what they stream.
 - `exec` keeps its `maxOutputBytes` bound from
   [the exec output bound](sandbox-exec-output-bound-20261201.md): held output
   reaches its handler through the same limit check as live output.
@@ -74,7 +75,8 @@ before, that output was dropped while the session stayed open.
 TypeScript drives `exec` and `openSession` through the loopback `ws` relay
 starting output on connect; the `openSession` test reads only after the
 command exits. Fake-socket tests cover ordering between held and live output,
-per-handler delivery and the unread bound. Against `main` all four fail; the
+per-handler delivery, the unread bound and the unknown exit status after
+overflow. Against `main` all four fail; the
 exec test returns 1808 of 10000 bytes. Go's
 `TestExecKeepsOutputWrittenAsSoonAsTheRelayConnects` passes before and after.
 
