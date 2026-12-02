@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from http.client import HTTPConnection, HTTPSConnection
 import socket
-from threading import Event, Thread
+from threading import Event, Thread, Timer
+import time
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request, build_opener
 
 _MAX_RESPONSE_BYTES = 4 << 20
 
+# How often a blocked request checks a cancellation it cannot be woken by.
+_CANCEL_POLL_SECONDS = 0.01
+
 # The cancellation event for the request running in the current thread. Set by
-# run_cancellable, or by a synchronous follower around one page request.
+# run_cancellable, by a synchronous follower around one page request, or by a
+# RequestDeadline around a request bounded by a wait's deadline.
 REQUEST_CANCEL_EVENT: ContextVar[Event | None] = ContextVar("postgrip_request_cancel", default=None)
 
 
@@ -108,7 +113,7 @@ class _CancellationAwareConnection:
 
     def _watch_for_cancellation(self) -> None:
         assert self._cancel_event is not None
-        while not self._request_done.wait(0.01):
+        while not self._request_done.wait(_CANCEL_POLL_SECONDS):
             if self._cancel_event.is_set():
                 active_socket = self._active_socket
                 if active_socket is not None:
@@ -201,3 +206,94 @@ async def run_cancellable(callback: Any, *args: Any, **kwargs: Any) -> Any:
         raise
     finally:
         REQUEST_CANCEL_EVENT.reset(token)
+
+
+class _DeadlineEvent(Event):
+    """A request cancellation event that its deadline timer sets, and that also
+    reads as set while an enclosing cancellation event is set."""
+
+    def __init__(self, outer: Event | None) -> None:
+        super().__init__()
+        self._outer = outer
+
+    def fired(self) -> bool:
+        return super().is_set()
+
+    def is_set(self) -> bool:
+        return super().is_set() or (self._outer is not None and self._outer.is_set())
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if self._outer is None:
+            return super().wait(timeout)
+        # Event.wait sees only this event's own flag, so a blocking wait such
+        # as the executor's retry backoff checks the enclosing one as often as
+        # the cancellation watcher does.
+        end = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            step = _CANCEL_POLL_SECONDS if end is None else min(_CANCEL_POLL_SECONDS, end - time.monotonic())
+            if step <= 0:
+                return False
+            super().wait(step)
+        return True
+
+
+class RequestDeadline:
+    """Runs one blocking request call that gives up once ``seconds`` pass.
+
+    The call runs in a worker thread whose request cancellation event is set at
+    the deadline, so an established socket is closed and the executor raises
+    ``RequestCancelled``, as when a ``run_cancellable`` caller is cancelled.
+    Name resolution and connection setup cannot be interrupted that way, so
+    the calling thread stops waiting at the deadline either way and raises
+    ``RequestCancelled`` itself; the worker ends once its request observes the
+    event. An enclosing cancellation still applies. ``expired`` reports whether
+    the deadline fired; ``outer_cancelled`` whether the enclosing cancellation
+    did.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._outer = REQUEST_CANCEL_EVENT.get()
+        self._event = _DeadlineEvent(self._outer)
+        self._seconds = max(0.0, seconds)
+
+    @property
+    def expired(self) -> bool:
+        return self._event.fired()
+
+    @property
+    def outer_cancelled(self) -> bool:
+        return self._outer is not None and self._outer.is_set()
+
+    def call(self, callback: Any, *args: Any, **kwargs: Any) -> Any:
+        wake = Event()
+        outcome: list[tuple[bool, Any]] = []
+
+        def fire() -> None:
+            self._event.set()
+            wake.set()
+
+        def run() -> None:
+            REQUEST_CANCEL_EVENT.set(self._event)
+            try:
+                outcome.append((True, callback(*args, **kwargs)))
+            except BaseException as error:  # re-raised in the calling thread
+                outcome.append((False, error))
+            finally:
+                wake.set()
+
+        timer = Timer(self._seconds, fire)
+        timer.daemon = True
+        worker = Thread(target=copy_context().run, args=(run,), daemon=True)
+        timer.start()
+        worker.start()
+        try:
+            while not wake.wait(_CANCEL_POLL_SECONDS) and not self.outer_cancelled:
+                pass
+        finally:
+            timer.cancel()
+        if outcome:
+            succeeded, value = outcome[0]
+            if succeeded:
+                return value
+            raise value
+        raise RequestCancelled

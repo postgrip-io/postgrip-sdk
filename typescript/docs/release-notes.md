@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `SandboxClient.waitUntilRunning` ends at its deadline the way Go's
+  `WaitUntilRunning` does. A deadline that landed during a read used to
+  reject with the aborted request's `TimeoutError`; it now rejects with the
+  wait's own error, naming the last observed state (or `unknown`) with the
+  request's error as `cause`. A poll interval longer than the time remaining
+  no longer delays the error past the deadline, the sleep between reads
+  honors the caller's `signal`, and a state the agent has not observed yet is
+  noted in the message.
+
 - Every wait `timeoutMs` option is validated: `WorkflowClient.execute`,
   `WorkflowHandle.result`, `WorkflowUpdateHandle.result` and
   `SandboxWaitOptions`. A NaN, infinite or over-limit result timeout never

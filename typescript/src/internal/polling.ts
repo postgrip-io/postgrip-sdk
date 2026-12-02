@@ -50,3 +50,33 @@ export function abortableDelay(milliseconds: number, signal?: AbortSignal): Prom
     else signal?.addEventListener('abort', abort, { once: true });
   });
 }
+
+/**
+ * A request signal that aborts with the caller's reason when the caller
+ * aborts, or with a `TimeoutError` at `deadline` (epoch milliseconds).
+ * `expired` reports whether the deadline has passed; `clear` releases the
+ * timer and listener once the request settles. The deadline must lie within
+ * the platform timer limit of 2_147_483_647 ms.
+ */
+export function deadlineSignal(
+  caller: AbortSignal | undefined,
+  deadline: number,
+): { readonly signal: AbortSignal; expired(): boolean; clear(): void } {
+  const controller = new AbortController();
+  let fired = false;
+  const onAbort = () => controller.abort(caller?.reason);
+  caller?.addEventListener('abort', onAbort, { once: true });
+  if (caller?.aborted) onAbort();
+  const timer = setTimeout(() => {
+    fired = true;
+    controller.abort(new DOMException('deadline exceeded', 'TimeoutError'));
+  }, Math.max(0, deadline - Date.now()));
+  return {
+    signal: controller.signal,
+    expired: () => fired || Date.now() >= deadline,
+    clear() {
+      clearTimeout(timer);
+      caller?.removeEventListener('abort', onAbort);
+    },
+  };
+}

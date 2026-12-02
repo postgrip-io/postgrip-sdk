@@ -26,7 +26,8 @@ with 20 ms timeouts. Their fake transports answer in-process and do not wait on
 a socket. The TypeScript wait does not report the state at all when the
 deadline lands during a request: the aborted fetch rejects with its own error.
 The Python wait does not bound its requests by the deadline. Those behaviors
-are outside this issue.
+were outside this issue; [sandbox wait deadline parity](sandbox-wait-deadline-parity-20261201.md)
+(#199) aligns both with Go.
 
 ## Is the production behavior a defect?
 
