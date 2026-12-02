@@ -86,6 +86,17 @@ class SelectionTests(unittest.TestCase):
         (self.root / "mkdocs.yml").write_text("site_name: fixture\n")
         self.assertFalse(self.selection(self.merge()))
 
+    def test_dependency_update_paths_run_full(self) -> None:
+        # Dependabot's pin updates change only these files, and the changed
+        # pins must be exercised by the full suite.
+        for path in (".github/workflows/ci.yml", ".github/requirements/docs.txt",
+                     ".github/requirements/ci.in", ".github/dependabot.yml"):
+            with self.subTest(path=path):
+                self.setUp()
+                (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / path).write_text("updated pin\n")
+                self.assertFalse(self.selection(self.merge()))
+
     def test_mdx_runs_full(self) -> None:
         (self.root / "guide.mdx").write_text("content\n")
         self.assertFalse(self.selection(self.merge()))

@@ -21,7 +21,7 @@ jobs:
 
   publish:
     needs: [validate, pre-release-live]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment:
       name: sdk-release
       url: https://github.com/postgrip-io/postgrip-sdks/releases

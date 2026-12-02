@@ -76,7 +76,7 @@ validation. The always-running `sdk-validation` gate rejects failures,
 cancellations, missing selection output and unexpected skips. Existing job IDs
 are retained; this change does not configure repository branch protection.
 
-It uses GitHub-hosted `ubuntu-latest`, including Python 3.11/3.12/3.13.
+It uses GitHub-hosted `ubuntu-26.04`, including Python 3.11/3.12/3.13.
 [docs.yml](https://github.com/postgrip-io/postgrip-sdk/blob/main/.github/workflows/docs.yml)
 selects documentation pushes and publishes the combined MkDocs/Jekyll site.
 
@@ -89,9 +89,21 @@ full commit SHA with a `# vX.Y.Z` comment. Python tools install with
 `--require-hashes` from the locks in `.github/requirements/`, and each lock
 records the command that regenerates it from its `.in` file. Built wheels
 install with `--no-deps`, and Python builds run without isolation. Global npm
-installs name exact versions. `scripts/test_workflow_pins.py` enforces this in
-the `changes` job. Hosted runtime versions, such as Node `24` and Python `3.12`,
-still follow their version lines.
+installs name exact versions. Jobs name a versioned runner image, never a
+`*-latest` label. `scripts/test_workflow_pins.py` enforces this in the `changes`
+job. Hosted runtime versions, such as Node `24` and Python `3.12`, still follow
+their version lines.
+
+Dependabot keeps the pins current
+([design](../design/workflow-pin-updates-20261201.md)). Each week it proposes
+action updates, rewriting the SHA and its `# vX.Y.Z` comment together. It also
+proposes lock updates, rerunning the `uv pip compile` command recorded in the
+lock's header. Minor and patch updates are grouped, each major update gets its
+own PR, and a release becomes eligible seven days after publication. Its PRs
+run the full suite and the pin checker; review them like any dependency change.
+Runner labels, runtime versions, Bun, npm and the npm smoke dependency are
+refreshed by hand. The design records the manual lock refresh command and the
+items that stay unpinned.
 
 A `${{ secrets.* }}` expression appears only in the `env:` or `with:` of the
 step that uses it, or in a reusable-workflow call's `secrets:`. It never appears
