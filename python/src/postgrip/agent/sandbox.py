@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping
 from typing import IO, TYPE_CHECKING, Any
 
-from .._internal.http import has_authorization_header
+from .._internal.http import RequestDeadline, has_authorization_header
 from ._sandbox_models import (  # noqa: F401 - re-exported public names
     SANDBOX_EXEC_CLOSE_STATUS_BASE,
     SANDBOX_EXEC_CLOSE_STATUS_MAX,
@@ -201,13 +201,30 @@ class SandboxClient:
         ``timeout`` and ``poll_interval`` are seconds: positive, finite and no
         greater than 2_147_483.647, or ``ValueError`` is raised before the
         first request. ``timeout=None`` means the 120-second default.
+
+        ``timeout`` bounds the requests too. When it expires, the
+        ``TimeoutError`` names the state of the last record read, or
+        ``unknown`` if no read completed in time, and is raised from the
+        interrupted request's error when the deadline landed during a read.
         """
         timeout = resolve_wait_timeout(timeout, 120.0)
         poll_interval = resolve_poll_interval(poll_interval)
         deadline = time.monotonic() + timeout
-        last: Mapping[str, Any] = {}
+        last: Mapping[str, Any] | None = None
         while True:
-            record = self.get(sandbox_id)
+            # Bound the request itself, not just the gaps between requests: one
+            # slow or stalled read would otherwise outlive the wait.
+            request = RequestDeadline(deadline - time.monotonic())
+            try:
+                with request:
+                    record = self.get(sandbox_id)
+            except Exception as error:
+                # Distinguish "the wait ran out mid-request" from a caller's
+                # cancellation or a real transport failure; only the former
+                # gets the state summary, with the request's error as cause.
+                if (request.expired or time.monotonic() >= deadline) and not request.outer_cancelled:
+                    raise _sandbox_wait_timeout(sandbox_id, timeout, last) from error
+                raise
             last = record
             if sandbox_is_ready(record):
                 return record
@@ -218,17 +235,17 @@ class SandboxClient:
                     or "no failure detail reported"
                 )
                 raise RuntimeError(f"postgrip-agent: sandbox {sandbox_id} failed: {detail}")
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"postgrip-agent: sandbox {sandbox_id} was not running within {timeout}s "
-                    f"(last observed state: {last.get('observedState', 'unknown')})"
-                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _sandbox_wait_timeout(sandbox_id, timeout, last)
             # Never sleep past the deadline. An unclamped sleep meant a
             # poll_interval larger than the time remaining postponed the next
             # deadline check by the whole interval — `timeout=5,
             # poll_interval=60` blocked for about a minute before raising, so
             # the timeout this call advertises was not the one it kept.
-            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+            time.sleep(min(poll_interval, remaining))
+            if time.monotonic() >= deadline:
+                raise _sandbox_wait_timeout(sandbox_id, timeout, last)
 
     # --- sessions ----------------------------------------------------------
 
@@ -325,3 +342,17 @@ class SandboxClient:
                     raise SandboxOutputLimitError(limit)
                 output += chunk
             return session.exit_code, bytes(output)
+
+
+def _sandbox_wait_timeout(sandbox_id: str, timeout: float, last: Mapping[str, Any] | None) -> TimeoutError:
+    """The wait's timeout error. It names the state of the last record read,
+    so a caller can tell a sandbox still scheduling from one never picked up,
+    or ``unknown`` when no read completed in time."""
+    state = "unknown"
+    if last is not None:
+        state = str(last.get("observedState") or "unknown")
+        if (last.get("observedGeneration") or 0) < (last.get("generation") or 0):
+            state += " (agent has not observed the latest request)"
+    return TimeoutError(
+        f"postgrip-agent: sandbox {sandbox_id} was not running within {timeout}s (last observed state: {state})"
+    )

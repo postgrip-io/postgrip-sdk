@@ -4,7 +4,8 @@ import asyncio
 from contextvars import ContextVar
 from http.client import HTTPConnection, HTTPSConnection
 import socket
-from threading import Event, Thread
+from threading import Event, Thread, Timer
+from types import TracebackType
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, OpenerDirector, Request, build_opener
@@ -12,7 +13,8 @@ from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Opene
 _MAX_RESPONSE_BYTES = 4 << 20
 
 # The cancellation event for the request running in the current thread. Set by
-# run_cancellable, or by a synchronous follower around one page request.
+# run_cancellable, by a synchronous follower around one page request, or by a
+# RequestDeadline around a request bounded by a wait's deadline.
 REQUEST_CANCEL_EVENT: ContextVar[Event | None] = ContextVar("postgrip_request_cancel", default=None)
 
 
@@ -201,3 +203,58 @@ async def run_cancellable(callback: Any, *args: Any, **kwargs: Any) -> Any:
         raise
     finally:
         REQUEST_CANCEL_EVENT.reset(token)
+
+
+class _DeadlineEvent(Event):
+    """A request cancellation event that its deadline timer sets, and that also
+    reads as set while an enclosing cancellation event is set."""
+
+    def __init__(self, outer: Event | None) -> None:
+        super().__init__()
+        self._outer = outer
+
+    def fired(self) -> bool:
+        return super().is_set()
+
+    def is_set(self) -> bool:
+        return super().is_set() or (self._outer is not None and self._outer.is_set())
+
+
+class RequestDeadline:
+    """Cancel the requests this thread runs inside ``with`` once ``seconds`` pass.
+
+    The requests are cancelled the way cancelling a ``run_cancellable`` caller
+    cancels them: the socket is closed and the executor raises
+    ``RequestCancelled``. An enclosing cancellation still applies. ``expired``
+    reports whether the deadline fired; ``outer_cancelled`` whether the
+    enclosing cancellation did.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._event = _DeadlineEvent(REQUEST_CANCEL_EVENT.get())
+        self._timer = Timer(max(0.0, seconds), self._event.set)
+        self._timer.daemon = True
+        self._token: Any = None
+
+    @property
+    def expired(self) -> bool:
+        return self._event.fired()
+
+    @property
+    def outer_cancelled(self) -> bool:
+        outer = self._event._outer
+        return outer is not None and outer.is_set()
+
+    def __enter__(self) -> "RequestDeadline":
+        self._token = REQUEST_CANCEL_EVENT.set(self._event)
+        self._timer.start()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self._timer.cancel()
+        REQUEST_CANCEL_EVENT.reset(self._token)

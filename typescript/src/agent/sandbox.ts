@@ -1,6 +1,7 @@
 import type { Connection } from './connection.js';
 import { resolvePollIntervalMs } from './_poll_interval.js';
 import { resolveWaitTimeoutMs } from './_wait_timeout.js';
+import { abortableDelay, deadlineSignal } from '../internal/polling.js';
 import {
   SANDBOX_EXEC_CLOSE_STATUS_BASE,
   SANDBOX_EXEC_CLOSE_STATUS_MAX,
@@ -148,6 +149,12 @@ export class SandboxClient {
    * generation and gives a failed sandbox 5 new attempts. When the request
    * itself causes the failure, such as an image that cannot be pulled, delete
    * the sandbox and create a corrected one.
+   *
+   * `timeoutMs` bounds the requests too. When it expires, the error names the
+   * state of the last record read, or `unknown` if no read completed in time,
+   * and carries the interrupted request's error as its `cause` when the
+   * deadline landed during a read. A caller abort rejects with the signal's
+   * reason instead.
    */
   async waitUntilRunning(sandboxId: string, options: SandboxWaitOptions = {}): Promise<Sandbox> {
     const timeoutMs = resolveWaitTimeoutMs(options.timeoutMs, 120_000);
@@ -157,14 +164,25 @@ export class SandboxClient {
 
     for (;;) {
       options.signal?.throwIfAborted();
-      // Bound the request itself, not just the gaps between requests. Without
-      // a signal a stalled management call stays pending forever, and the loop
-      // never reaches the deadline check below — so waitUntilRunning could
-      // outlive its own timeout indefinitely. The signal combines the caller's
-      // with what remains of the deadline, so whichever comes first wins.
-      const remaining = deadline - Date.now();
-      const pollSignal = combineAbortSignals(options.signal, remaining > 0 ? remaining : 1);
-      const record = await this.get(sandboxId, pollSignal);
+      // Bound the request itself, not just the gaps between requests: a
+      // stalled management call would otherwise outlive the wait. The
+      // request's signal ends at the deadline or on the caller's abort,
+      // whichever comes first.
+      const request = deadlineSignal(options.signal, deadline);
+      let record: Sandbox;
+      try {
+        record = await this.get(sandboxId, request.signal);
+      } catch (error) {
+        // Distinguish "the wait ran out mid-request" from a caller abort or a
+        // real transport failure; only the former gets the state summary,
+        // with the request's error as its cause.
+        if (request.expired() && !options.signal?.aborted) {
+          throw sandboxWaitTimeout(sandboxId, timeoutMs, last, error);
+        }
+        throw error;
+      } finally {
+        request.clear();
+      }
       last = record;
       // Both readiness and failure are read at the current generation. A
       // `failed` left over from the previous generation does not describe the
@@ -181,13 +199,16 @@ export class SandboxClient {
             (record.failureMessage || record.failureCode || 'no failure detail reported'),
         );
       }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `postgrip-agent: sandbox ${sandboxId} was not running within ${timeoutMs}ms ` +
-            `(last observed state: ${last?.observedState ?? 'unknown'})`,
-        );
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw sandboxWaitTimeout(sandboxId, timeoutMs, last);
       }
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      // Never sleep past the deadline: a poll interval longer than the time
+      // remaining would otherwise return long after the timeout.
+      await abortableDelay(Math.min(pollIntervalMs, remaining), options.signal);
+      if (Date.now() >= deadline) {
+        throw sandboxWaitTimeout(sandboxId, timeoutMs, last);
+      }
     }
   }
 
@@ -333,24 +354,18 @@ function requireWorkspaceId(workspaceId: string): string {
 }
 
 /**
- * A signal that aborts on the caller's signal or after `timeoutMs`, whichever
- * comes first.
- *
- * `AbortSignal.any` and `AbortSignal.timeout` are both Node 20+ / modern
- * browsers, which this package already targets, but they are guarded anyway:
- * on a runtime without them, falling back to the caller's signal alone leaves
- * the previous behaviour rather than throwing at an unrelated call site.
+ * The wait's timeout error. It names the state of the last record read, so a
+ * caller can tell a sandbox still scheduling from one never picked up, or
+ * `unknown` when no read completed in time; `cause` is the request's error
+ * when the deadline landed during a read.
  */
-function combineAbortSignals(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal | undefined {
-  if (typeof AbortSignal?.timeout !== 'function') {
-    return signal;
+function sandboxWaitTimeout(sandboxId: string, timeoutMs: number, last: Sandbox | undefined, cause?: unknown): Error {
+  let state = last?.observedState ?? 'unknown';
+  if (last && (last.observedGeneration ?? 0) < (last.generation ?? 0)) {
+    state += ' (agent has not observed the latest request)';
   }
-  const deadlineSignal = AbortSignal.timeout(timeoutMs);
-  if (!signal) {
-    return deadlineSignal;
-  }
-  if (typeof AbortSignal.any !== 'function') {
-    return signal;
-  }
-  return AbortSignal.any([signal, deadlineSignal]);
+  return new Error(
+    `postgrip-agent: sandbox ${sandboxId} was not running within ${timeoutMs}ms (last observed state: ${state})`,
+    cause === undefined ? undefined : { cause },
+  );
 }
