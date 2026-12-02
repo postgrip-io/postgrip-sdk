@@ -24,8 +24,10 @@ updates:
   # The hash locks are `uv pip compile --universal --generate-hashes` output.
   # The uv ecosystem reruns that command from each .in file and keeps the
   # header. The pip ecosystem would edit the .txt entries one by one instead.
+  # The locks live outside .github/ because Dependabot refuses uv pull
+  # requests that change files there ("invalid or unauthorized changes").
   - package-ecosystem: "uv"
-    directory: "/.github/requirements"
+    directory: "/ci/requirements"
     schedule:
       interval: "weekly"
     cooldown:

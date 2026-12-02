@@ -44,7 +44,10 @@ pin.
   `ghcr.io/pypa/gh-action-pypi-publish:<sha>`, which upstream publishes for
   each commit. On 2026-12-01, that image had the same digest as `release-v1`.
 - **Python tools.** Python tools come only from hash-locked files in
-  `.github/requirements/`. Each `.txt` is compiled from the `.in` file beside
+  `ci/requirements/`. They were first in `.github/requirements/`; #185 moved
+  them so that Dependabot can update them
+  ([lock location](workflow-pin-updates-20261201.md#lock-location)).
+  Each `.txt` is compiled from the `.in` file beside
   it, and its header records the exact `uv pip compile --universal
   --python-version 3.11 --generate-hashes` command:
   - `build`: `build` and `setuptools`, the build frontend and backend.
@@ -77,7 +80,7 @@ job, so it also runs on Markdown-only PRs. The checker refuses the following:
 - A remote `uses:` that is not a SHA, or a SHA without a release comment.
 - A `docker://` image without a digest.
 - A `uses:` value it cannot read.
-- A `pip install` of anything other than a `.github/requirements/*.txt` file
+- A `pip install` of anything other than a `ci/requirements/*.txt` file
   with `--require-hashes`, or a local wheel with `--no-deps`.
 - `python -m build` without `--no-isolation`.
 - Python artifact inspection without `--no-build-isolation`.

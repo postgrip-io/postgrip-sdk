@@ -58,8 +58,8 @@ class UsesTests(unittest.TestCase):
 class InstallTests(unittest.TestCase):
     def test_pip_requires_hash_locked_files(self) -> None:
         accepted = [
-            "python -m pip install --require-hashes -r .github/requirements/build.txt",
-            "python -m pip install --require-hashes -r ../.github/requirements/a.txt -r ../.github/requirements/b.txt",
+            "python -m pip install --require-hashes -r ci/requirements/build.txt",
+            "python -m pip install --require-hashes -r ../ci/requirements/a.txt -r ../ci/requirements/b.txt",
             "python -m pip install --no-deps dist/postgrip-*.whl",
             'python -m pip install --no-deps "python/dist/postgrip-"*.whl',
         ]
@@ -70,10 +70,10 @@ class InstallTests(unittest.TestCase):
             "python -m pip install --upgrade build",
             'python -m pip install "mkdocs-material>=9.7,<10"',
             "pip3 install coverage==7.15.0",
-            "python -m pip install -r .github/requirements/build.txt",
+            "python -m pip install -r ci/requirements/build.txt",
             "python -m pip install --require-hashes -r requirements.txt",
             "python -m pip install dist/postgrip-*.whl",
-            "python -m pip install --require-hashes --no-deps -r .github/requirements/a.txt dist/x.whl",
+            "python -m pip install --require-hashes --no-deps -r ci/requirements/a.txt dist/x.whl",
             "python -m pip install",
             "cd python && python -m pip install build",
         ]
@@ -85,7 +85,7 @@ class InstallTests(unittest.TestCase):
         text = "        run: |\n          python -m pip install \\\n            build\n"
         self.assertTrue(messages(text))
         text = ("        run: |\n          python -m pip install --require-hashes \\\n"
-                "            -r .github/requirements/build.txt\n")
+                "            -r ci/requirements/build.txt\n")
         self.assertEqual(messages(text), [])
 
     def test_npm_installs_are_exact_and_script_free(self) -> None:
@@ -245,6 +245,19 @@ class DependabotUpdateTests(unittest.TestCase):
                 self.assertTrue(lock.with_suffix(".in").is_file(), "uv updates a lock from its .in file")
                 self.assertIn("uv pip compile --universal", lock.read_text(encoding="utf-8"))
 
+    def test_lock_updates_do_not_write_under_dot_github(self) -> None:
+        # Dependabot's pull request service refuses uv changes to files under
+        # .github/ with "invalid or unauthorized changes" (#185), so only the
+        # github-actions entry targets that tree.
+        text = UPDATE_CONFIG.read_text(encoding="utf-8")
+        entries = re.findall(r'package-ecosystem:\s*"([^"]+)"\s*\n\s*directory:\s*"([^"]+)"', text)
+        self.assertEqual(len(entries), text.count("package-ecosystem:"))
+        for ecosystem, directory in entries:
+            if ecosystem != "github-actions":
+                with self.subTest(ecosystem=ecosystem):
+                    self.assertNotEqual(directory.strip("/").split("/")[0], ".github")
+        self.assertNotEqual(LOCK_DIR.parts[0], ".github")
+
 
 class RepositoryTests(unittest.TestCase):
     def test_repository_workflows_and_locks_are_pinned(self) -> None:
@@ -255,10 +268,10 @@ class RepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".github/workflows").mkdir(parents=True)
-            (root / ".github/requirements").mkdir(parents=True)
-            (root / ".github/requirements/build.txt").write_text(LOCK)
+            (root / "ci/requirements").mkdir(parents=True)
+            (root / "ci/requirements/build.txt").write_text(LOCK)
             (root / ".github/workflows/ci.yml").write_text(
-                step("python -m pip install --require-hashes -r .github/requirements/missing.txt"))
+                step("python -m pip install --require-hashes -r ci/requirements/missing.txt"))
             findings = [str(finding) for finding in check_repository(root)]
             self.assertEqual(len(findings), 1)
             self.assertIn("missing.txt does not exist", findings[0])

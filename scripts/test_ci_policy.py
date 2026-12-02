@@ -89,8 +89,8 @@ class SelectionTests(unittest.TestCase):
     def test_dependency_update_paths_run_full(self) -> None:
         # Dependabot's pin updates change only these files, and the changed
         # pins must be exercised by the full suite.
-        for path in (".github/workflows/ci.yml", ".github/requirements/docs.txt",
-                     ".github/requirements/ci.in", ".github/dependabot.yml"):
+        for path in (".github/workflows/ci.yml", "ci/requirements/docs.txt",
+                     "ci/requirements/ci.in", ".github/dependabot.yml"):
             with self.subTest(path=path):
                 self.setUp()
                 (self.root / path).parent.mkdir(parents=True, exist_ok=True)
