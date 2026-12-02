@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The managed `Agent` keeps its long poll's `wait_seconds` within the Agent
+  contract's maximum of 30. It sent `int(poll_interval)`, so a `poll_interval`
+  above 30 seconds asked the server to hold the poll longer than the contract
+  allows. A `poll_interval` of 1 to 30 seconds sends the same value as before;
+  a longer one holds for 30 seconds and still waits its full interval between
+  empty polls.
+
 - `SandboxClient.wait_until_running` bounds each read by its `timeout`, the
   way Go's `WaitUntilRunning` does. A slow or stalled read, including name
   resolution and connection setup, used to keep the wait going until it

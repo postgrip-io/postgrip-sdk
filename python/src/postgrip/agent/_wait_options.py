@@ -1,5 +1,6 @@
 """Wait option policy: pure validation of a caller's ``poll_interval`` and
-wait ``timeout``, in seconds. The managed Agent's poll loop and the client and
+wait ``timeout``, in seconds, and the managed Agent's long-poll wait derived
+from its poll interval. The managed Agent's poll loop and the client and
 sandbox waits consume it.
 
 The accepted range matches TypeScript's ``resolvePollIntervalMs`` and
@@ -17,6 +18,14 @@ from typing import overload
 #: Longest poll interval or wait timeout accepted, in seconds.
 MAX_WAIT_SECONDS = 2_147_483.647
 
+#: The managed Agent's shortest long-poll ``wait_seconds``. The contract allows
+#: 0, but an immediate answer would turn the idle loop into one request per
+#: ``poll_interval``.
+MIN_POLL_WAIT_SECONDS = 1
+
+#: The Agent contract's ``pollAgentTask`` ``wait_seconds`` maximum.
+MAX_POLL_WAIT_SECONDS = 30
+
 
 def resolve_poll_interval(value: object) -> float:
     """Return ``value`` as the seconds to wait between polls.
@@ -26,6 +35,17 @@ def resolve_poll_interval(value: object) -> float:
     values and non-numbers raise ``ValueError``.
     """
     return _positive_seconds("poll_interval", value)
+
+
+def long_poll_wait_seconds(poll_interval: float) -> int:
+    """Return the ``wait_seconds`` the managed Agent's long poll asks for.
+
+    The server holds an idle poll for this long, so it follows the validated
+    ``poll_interval`` in whole seconds, within ``MIN_POLL_WAIT_SECONDS`` and the
+    contract's ``MAX_POLL_WAIT_SECONDS``. A longer poll interval still waits
+    its full length between polls; only the server's hold is bounded.
+    """
+    return min(MAX_POLL_WAIT_SECONDS, max(MIN_POLL_WAIT_SECONDS, int(poll_interval)))
 
 
 @overload

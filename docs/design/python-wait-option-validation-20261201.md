@@ -103,7 +103,7 @@ passed `poll_interval=0` to finish quickly now pass 0.001.
 
 Local recorded-transport tests only; no stage or production run.
 `Agent.shutdown(timeout=...)` bounds a drain rather than a poll wait and is
-outside this issue. The Agent sends `max(1, int(poll_interval))` as the long
-poll's `wait_seconds`, which exceeds the contract maximum of 30 for a
-`poll_interval` above 30 seconds; that predates this change and needs its own
-issue.
+outside this issue. The Agent sent `max(1, int(poll_interval))` as the long
+poll's `wait_seconds`, which exceeded the contract maximum of 30 for a
+`poll_interval` above 30 seconds; that predated this change and is fixed by
+[the Python long-poll wait design](python-long-poll-wait-20261202.md) (#207).

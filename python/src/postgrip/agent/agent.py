@@ -16,7 +16,7 @@ from . import activity, workflow
 from ._replay import DeterminismError, WorkflowReplay, ownership_candidates
 from ._task_error import failure_info as failure_info  # noqa: F401 - kept importable from this module
 from ._task_error import sanitize_task_error_text, task_failure_report
-from ._wait_options import resolve_poll_interval
+from ._wait_options import long_poll_wait_seconds, resolve_poll_interval
 from .client import Client, Connection
 from .errors import AgentAPIError, ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
 
@@ -135,7 +135,7 @@ class Agent:
                         namespace=self.namespace,
                         queue=self.task_queue,
                         agent_id=self.identity,
-                        wait_seconds=max(1, int(self.poll_interval)),
+                        wait_seconds=long_poll_wait_seconds(self.poll_interval),
                         task_types=WORKFLOW_RUNTIME_TASK_TYPES,
                     )
                 except Exception as exc:
