@@ -7,18 +7,21 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/postgrip-io/postgrip-agent-sdks/go/protocol"
 )
 
 type replayFixture struct {
-	History []protocol.WorkflowHistoryEvent `json:"history"`
-	Owners  Owners                          `json:"owners"`
-	Steps   []struct {
+	History   []protocol.WorkflowHistoryEvent `json:"history"`
+	Owners    Owners                          `json:"owners"`
+	StartedAt *time.Time                      `json:"started_at"`
+	Steps     []struct {
 		Command      string `json:"command"`
 		Name         string `json:"name"`
 		DurationMS   int64  `json:"duration_ms"`
 		WorkflowType string `json:"workflow_type"`
+		Timer        string `json:"timer"`
 		Owner        string `json:"owner"`
 		Live         bool   `json:"live"`
 		Expect       string `json:"expect"`
@@ -45,6 +48,9 @@ func TestSharedReplayConformanceFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := New(fixture.History, fixture.Owners)
+			if fixture.StartedAt != nil {
+				r.StartClockAt(*fixture.StartedAt)
+			}
 			expectsViolation := false
 			for index, step := range fixture.Steps {
 				var event *protocol.WorkflowHistoryEvent
@@ -53,7 +59,25 @@ func TestSharedReplayConformanceFixtures(t *testing.T) {
 					restore = r.EnterOwner(step.Owner, step.Live)
 				}
 				checked := false
+				clockOutcome := ""
 				switch step.Command {
+				case "now":
+					clockOutcome = "none"
+					if now := r.Now(); !now.IsZero() {
+						// The fixtures' clock form, shared with Python and TypeScript.
+						clockOutcome = now.UTC().Format("2006-01-02T15:04:05.000Z")
+					}
+				case "timer_fired":
+					clockOutcome = "not_fired"
+					if fired, ok := r.TimerFired(&protocol.WorkflowHistoryEvent{Type: EventTimerStarted, TaskID: step.Timer}); ok {
+						r.ObserveTimerFired(fired)
+						clockOutcome = "fired"
+					}
+				case "cancellation":
+					clockOutcome = "not_requested"
+					if errors.Is(r.CheckCancellation(), ErrCancellationRequested) {
+						clockOutcome = "requested"
+					}
 				case "activity":
 					event, err = r.NextActivity(step.Name)
 				case "timer":
@@ -74,6 +98,8 @@ func TestSharedReplayConformanceFixtures(t *testing.T) {
 				}
 				var det *DeterminismError
 				switch {
+				case clockOutcome != "":
+					outcome = clockOutcome
 				case errors.As(err, &det):
 					outcome = "nondeterministic"
 				case err != nil:

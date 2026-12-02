@@ -34,6 +34,7 @@ function fakeRuntime(cancelled = false) {
     executeActivity: vi.fn(), executeChild: vi.fn(), continueAsNew: vi.fn() as never,
     sleep: vi.fn(async () => undefined), condition: vi.fn(async () => true),
     cancellationRequested: () => cancelled,
+    now: () => undefined,
     setSignalHandler: vi.fn(), setQueryHandler: vi.fn(), setUpdateHandler: vi.fn(), emit: vi.fn(async () => undefined),
   };
 }

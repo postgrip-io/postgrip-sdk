@@ -44,6 +44,23 @@ When the function's outermost promise stays pending past its scheduled commands,
 !!! warning "Workflow functions must be deterministic"
     Because the function re-runs on every redelivery, anything that varies between runs — calling `Date.now()`, generating wall-clock-driven random IDs, iterating an object with non-stable key order to schedule commands — eventually produces a `WorkflowDeterminismViolation`. Use `workflowInfo()`'s `now` for time, deterministic IDs, and stable iteration order (e.g. sorted keys) when looping.
 
+## Workflow time
+
+`workflowInfo().now` returns logical time derived from durable history, not
+wall time, as a new `Date` on each `workflowInfo()` call. It starts at the
+workflow's `WorkflowExecutionStarted` event (or, when history has none, the
+workflow task's `created_at`) and moves forward, never back, to the recorded
+time of each command the replay consumes, each fired timer the workflow
+resolves and the cancellation request once observed. Values are UTC with
+millisecond precision, so every replay of the same history observes the same
+time at the same point and takes the same time-dependent branch. Activity and
+child outcomes and signals do not move it: after them it still shows the latest
+consumed event. Completed updates replay when their handler is registered, so a
+replayed handler sees the time at that point; Go, which applies updates at their
+recorded position, also moves its clock to them. Without any recorded start time
+it is `0001-01-01T00:00:00.000Z`. A new timer's deadline is scheduled from wall
+time. Workflows that need the current wall time call an activity.
+
 ## The sandbox
 
 `validateWorkflowSandbox(workflowFn)` is exported and walks the workflow body's source for nondeterministic API patterns:
@@ -66,7 +83,7 @@ for (const wf of Object.values(workflows)) {
 
 | Don't use         | Use instead                              |
 |:------------------|:-----------------------------------------|
-| `Date.now()`      | `workflowInfo().now`                     |
+| `Date.now()` / `new Date()` | `workflowInfo().now` (see [Workflow time](#workflow-time)) |
 | `setTimeout(_, n)` | `await sleep(n)`                        |
 | `Math.random()`   | An activity, or a deterministic seed     |
 | `crypto.randomUUID()` | A deterministic ID, or an activity   |

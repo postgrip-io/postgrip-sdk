@@ -92,13 +92,15 @@ describe('workflow replay ownership', () => {
 });
 
 interface ReplayFixtureStep {
-  command: 'activity' | 'timer' | 'child' | 'complete' | 'handler_done';
+  command: 'activity' | 'timer' | 'child' | 'complete' | 'handler_done' | 'now' | 'timer_fired' | 'cancellation';
   name?: string;
   duration_ms?: number;
   workflow_type?: string;
+  timer?: string;
   owner?: string;
   live?: boolean;
-  expect: 'replay' | 'new' | 'nondeterministic' | 'ok';
+  /** An outcome, or for a `now` step the clock as `YYYY-MM-DDTHH:MM:SS.sssZ`. */
+  expect: string;
 }
 
 const FIXTURES = new URL('../../../test/fixtures/replay/', import.meta.url);
@@ -129,14 +131,23 @@ describe('shared replay conformance fixtures', () => {
       const fixture = JSON.parse(readFileSync(new URL(file, FIXTURES), 'utf8')) as {
         history: WorkflowHistoryEvent[];
         owners?: Record<string, string>;
+        started_at?: string;
         steps: ReplayFixtureStep[];
       };
-      const replay = new WorkflowReplay(fixture.history, fixture.owners);
+      const replay = new WorkflowReplay(fixture.history, fixture.owners, fixture.started_at);
       for (const [index, step] of fixture.steps.entries()) {
-        let outcome: ReplayFixtureStep['expect'];
+        let outcome: string;
         const restore = step.owner ? replay.enterOwner(step.owner, step.live ?? false) : () => undefined;
         try {
-          if (step.command === 'complete') {
+          if (step.command === 'now') {
+            outcome = replay.now()?.toISOString() ?? 'none';
+          } else if (step.command === 'timer_fired') {
+            const started = { type: 'TimerStarted', task_id: step.timer } as WorkflowHistoryEvent;
+            outcome = replay.isTimerFired(started) ? 'fired' : 'not_fired';
+            if (outcome === 'fired') replay.observeTimerFired(started);
+          } else if (step.command === 'cancellation') {
+            outcome = replay.isCancellationRequested() ? 'requested' : 'not_requested';
+          } else if (step.command === 'complete') {
             replay.checkBodyConsumed();
             outcome = 'ok';
           } else if (step.command === 'handler_done') {

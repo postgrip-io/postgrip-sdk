@@ -19,3 +19,16 @@ runs as that update task's handler: replayed by default, or live with
 `"live": true`. A `complete` step runs the completion check's leftover test for
 the body, and a `handler_done` step runs it for the step's `owner`; both expect
 `ok` or `nondeterministic`.
+
+The logical clock has its own steps. A fixture may set `started_at`, the source
+workflow task's `created_at`, which starts the clock when history has no
+`WorkflowExecutionStarted` event. A `now` step expects the clock as UTC with
+milliseconds (`2026-03-01T08:00:00.123Z`), or `none` without a start time. A
+`timer_fired` step with `timer` (a `TimerStarted` event's `task_id`) expects
+`fired`, and resolves the fire, or `not_fired`. A `cancellation` step expects
+`requested` or `not_requested`. Go observes a recorded cancellation at the first
+check wherever it sits in history, while TypeScript and Python observe it only
+after the body consumed the commands recorded before it, so a fixture reads it
+only where every language agrees. Update boundaries are not clock steps: Go
+applies them positionally while TypeScript and Python replay completed updates
+at handler registration.

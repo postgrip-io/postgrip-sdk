@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `workflowInfo()` returns `now`, the workflow's logical time from durable
+  history, as a new `Date`. It starts at the workflow's
+  `WorkflowExecutionStarted` event, or the workflow task's `created_at`, and
+  advances to the time of each consumed command, resolved timer fire and
+  observed cancellation, in UTC milliseconds, by the rules Python
+  `workflow.now()` follows. The guide already recommended `workflowInfo().now`,
+  which did not exist. The workflow sandbox's `Date.now()` and `new Date()`
+  messages now point to it.
+
 - `CancellationScope` is local to each concurrent branch. A `Promise.all`
   sibling started while another branch was inside
   `CancellationScope.nonCancellable` inherited that scope, so after
