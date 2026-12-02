@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Every `poll_interval` and wait `timeout` is validated: `Agent`,
+  `WorkflowHandle.result` and `result_sync`, `WorkflowUpdateHandle.result`,
+  every `watch_events`, `Client.execute_workflow`, `WorkflowClient.execute`,
+  `WorkflowHandle.query` and `execute_update`, and
+  `SandboxClient.wait_until_running`. A zero or negative `poll_interval`
+  polled in a tight loop and NaN hung `asyncio.sleep`; a NaN or infinite
+  `timeout` never expired and a zero or negative one gave up after one read.
+  A value that is not a positive number of seconds no greater than
+  2_147_483.647 now raises `ValueError` before the first request, so the
+  `execute` calls start no workflow and `query` and `execute_update` send no
+  task. Omit `timeout` (or pass `None`) for an unbounded result wait.
+
 - `workflow.now()` returns logical time from durable history instead of the
   wall time when each workflow task ran. It starts at the workflow's
   `WorkflowExecutionStarted` event, or the workflow task's `created_at`, and

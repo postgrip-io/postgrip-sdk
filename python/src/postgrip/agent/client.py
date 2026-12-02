@@ -10,6 +10,7 @@ from typing import Any, Unpack
 
 from .._internal.http import run_cancellable
 from .errors import TaskFailedError, TimeoutFailure
+from ._wait_options import resolve_poll_interval, resolve_wait_timeout
 from .sandbox import SandboxClient
 from .types import (
     BackfillScheduleRequest,
@@ -80,7 +81,8 @@ class Client:
         return await run_cancellable(self.workflow.start, workflow, args=list(args), **_normalize_temporal_start_options(options))
 
     async def execute_workflow(self, workflow: Callable[..., Any] | str, *args: Any, **options: Unpack[ClientExecuteWorkflowOptions]) -> Any:
-        timeout = options.pop("timeout", None)
+        # Validate before starting: a workflow the call cannot wait for must not run.
+        timeout = resolve_wait_timeout(options.pop("timeout", None))
         handle = await self.start_workflow(workflow, *args, **options)
         return await handle.result(timeout=timeout)
 
@@ -123,7 +125,8 @@ class WorkflowClient:
         return WorkflowHandle(self.connection, workflow_id, workflow_type, task_id=task["id"], run_id=(task.get("payload") or {}).get("runId"))
 
     def execute(self, workflow: Callable[..., Any] | str, **options: Unpack[WorkflowClientExecuteOptions]) -> Any:
-        timeout = options.pop("timeout", None)
+        # Validate before starting: a workflow the call cannot wait for must not run.
+        timeout = resolve_wait_timeout(options.pop("timeout", None))
         return self.start(workflow, **options).result_sync(timeout=timeout)
 
     def signal_with_start(self, workflow: Callable[..., Any] | str, *, signal: str | Any, signal_args: list[Any] | None = None, workflow_id: str | None = None, task_queue: str = "default", namespace: str = "default", args: list[Any] | None = None, idempotency_key: str | None = None, **options: Unpack[WorkflowClientStartOptions]) -> "WorkflowHandle":
@@ -191,6 +194,8 @@ class WorkflowHandle:
         return workflow
 
     async def result(self, *, timeout: float | None = None, poll_interval: float = 1) -> Any:
+        timeout = resolve_wait_timeout(timeout)
+        poll_interval = resolve_poll_interval(poll_interval)
         started = time.time()
         task_id = self.task_id or (await self.describe())["task_id"]
         while True:
@@ -208,6 +213,8 @@ class WorkflowHandle:
             await asyncio.sleep(poll_interval)
 
     def result_sync(self, *, timeout: float | None = None, poll_interval: float = 1) -> Any:
+        timeout = resolve_wait_timeout(timeout)
+        poll_interval = resolve_poll_interval(poll_interval)
         started = time.time()
         task_id = self.task_id or self.describe_sync()["task_id"]
         while True:
@@ -239,6 +246,8 @@ class WorkflowHandle:
         return await run_cancellable(self.connection.get_task_events, task_id)
 
     async def watch_events(self, *, poll_interval: float = 1) -> AsyncIterator[TaskEvent]:
+        # Validate before resolving the task, which may itself be a request.
+        poll_interval = resolve_poll_interval(poll_interval)
         task_id = self.task_id or (await self.describe())["task_id"]
         async for event in _watch_task_events(self.connection, task_id, poll_interval=poll_interval):
             yield event
@@ -259,6 +268,8 @@ class WorkflowHandle:
         await run_cancellable(self.connection.terminate_workflow, self.run_id or self.workflow_id, reason)
 
     async def query(self, name: str | Any, *args: Any, timeout: float | None = None) -> Any:
+        # Validate before sending a query the call could not wait for.
+        timeout = resolve_wait_timeout(timeout)
         query_name = _definition_name(name)
         workflow = await self.describe()
         task = await run_cancellable(self.connection.enqueue_task, {
@@ -276,6 +287,8 @@ class WorkflowHandle:
         return await _wait_for_task(self.connection, task["id"], timeout=timeout, failure_message="workflow query failed")
 
     async def execute_update(self, name: str | Any, *args: Any, timeout: float | None = None) -> Any:
+        # Validate before sending an update the call could not wait for.
+        timeout = resolve_wait_timeout(timeout)
         handle = await self.start_update(name, *args)
         return await handle.result(timeout=timeout)
 
@@ -522,6 +535,8 @@ class ScheduleClient:
 
 
 async def _wait_for_task(connection: Connection, task_id: str, *, timeout: float | None, poll_interval: float = 0.05, failure_message: str) -> Any:
+    timeout = resolve_wait_timeout(timeout)
+    poll_interval = resolve_poll_interval(poll_interval)
     started = time.time()
     while True:
         task = await run_cancellable(connection.get_task, task_id)
@@ -535,6 +550,7 @@ async def _wait_for_task(connection: Connection, task_id: str, *, timeout: float
 
 
 async def _watch_task_events(connection: Connection, task_id: str, *, poll_interval: float) -> AsyncIterator[TaskEvent]:
+    poll_interval = resolve_poll_interval(poll_interval)
     seen: set[str] = set()
     while True:
         events = await run_cancellable(connection.get_task_events, task_id)

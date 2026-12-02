@@ -72,6 +72,10 @@ class AgentModuleBoundariesTest(unittest.TestCase):
         imported = _imported_modules(AGENT / "_task_error.py")
         self.assertEqual(imported - {"__future__", "re", "typing", ".errors"}, set(), imported)
 
+    def test_wait_option_policy_is_pure(self) -> None:
+        imported = _imported_modules(AGENT / "_wait_options.py")
+        self.assertEqual(imported - {"__future__", "math", "numbers", "typing"}, set(), imported)
+
     def test_client_keeps_every_name_it_previously_provided(self) -> None:
         from postgrip.agent import client
 

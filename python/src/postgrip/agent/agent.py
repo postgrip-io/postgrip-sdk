@@ -16,6 +16,7 @@ from . import activity, workflow
 from ._replay import DeterminismError, WorkflowReplay, ownership_candidates
 from ._task_error import failure_info as failure_info  # noqa: F401 - kept importable from this module
 from ._task_error import sanitize_task_error_text, task_failure_report
+from ._wait_options import resolve_poll_interval
 from .client import Client, Connection
 from .errors import AgentAPIError, ApplicationFailure, CancelledFailure, HistoryLimitError, is_terminal_task_mutation
 
@@ -79,6 +80,9 @@ class Agent:
         poll_interval: float = 1,
         max_concurrent_tasks: int = 4,
     ):
+        # Validate before anything else, so Agent.create never sends its
+        # health request for an Agent that could not poll.
+        self.poll_interval = resolve_poll_interval(poll_interval)
         self.connection = _connection_from_client(client, connection)
         self.task_queue = task_queue or os.environ.get("POSTGRIP_AGENT_TASK_QUEUE")
         if not self.task_queue:
@@ -101,7 +105,6 @@ class Agent:
             access_expires_at=os.environ.get("POSTGRIP_AGENT_ACCESS_EXPIRES_AT"),
             signing_private_key=os.environ.get("POSTGRIP_AGENT_SIGNING_PRIVATE_KEY"),
         )
-        self.poll_interval = poll_interval
         self.max_concurrent_tasks = max(1, int(max_concurrent_tasks))
         self._stopping = False
         self._shutdown_timeout: float | None = None
