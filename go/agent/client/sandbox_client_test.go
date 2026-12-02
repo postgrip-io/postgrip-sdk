@@ -3,11 +3,13 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -168,24 +170,112 @@ func TestWaitUntilRunningIgnoresAFailureFromThePreviousGeneration(t *testing.T) 
 	}
 }
 
+// The timeout error names the state the wait last observed. Naming it is the
+// difference between a useful timeout and "context deadline exceeded".
+//
+// These cases run in a synctest bubble with an in-process transport, so the
+// wait's clock, ticker, deadline timer and request deadline are all fake. Fake
+// time advances only while every goroutine in the bubble is blocked, so a GET
+// the handler answers always completes before the deadline, however loaded the
+// runner. On a real clock and loopback server the first GET could outlast a
+// 50ms deadline and leave nothing observed (#182).
 func TestWaitUntilRunningReportsTheLastObservedState(t *testing.T) {
-	t.Parallel()
-	c, _ := sandboxTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"sbx_1","observedState":"provisioning","generation":1,"observedGeneration":1}`))
-	})
-	_, err := c.Sandbox.WaitUntilRunning(context.Background(), "sbx_1", SandboxWaitOptions{
-		Timeout:      50 * time.Millisecond,
-		PollInterval: time.Millisecond,
-	})
-	if err == nil {
-		t.Fatal("expected a timeout error")
+	const provisioning = `{"id":"sbx_1","observedState":"provisioning","generation":1,"observedGeneration":1}`
+	const timeout = 50 * time.Millisecond
+	cases := []struct {
+		name string
+		// answers reports whether the nth GET (from 1) gets a provisioning
+		// record. An unanswered GET blocks until its context ends, which is
+		// the wait's deadline.
+		answers   func(n int) bool
+		wantState string
+		wantGets  func(n int) bool
+		wantCause bool
+	}{
+		{
+			name:      "deadline between polls",
+			answers:   func(int) bool { return true },
+			wantState: "provisioning",
+			// 1ms polls over 50ms: one GET at once and more on each tick.
+			wantGets: func(n int) bool { return n > 1 },
+		},
+		{
+			name:      "deadline during a later poll",
+			answers:   func(n int) bool { return n == 1 },
+			wantState: "provisioning",
+			wantGets:  func(n int) bool { return n == 2 },
+			wantCause: true,
+		},
+		{
+			// Nothing was observed, so nothing is claimed; the cause says
+			// why the only request failed.
+			name:      "deadline before the first observation",
+			answers:   func(int) bool { return false },
+			wantState: "unknown",
+			wantGets:  func(n int) bool { return n == 1 },
+			wantCause: true,
+		},
 	}
-	// Naming the state it got stuck in is the difference between a useful
-	// timeout and "context deadline exceeded".
-	if !strings.Contains(err.Error(), "provisioning") {
-		t.Fatalf("timeout error did not name the last state: %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var gets int
+				c := sandboxBubbleClient(t, func(r *http.Request) (*http.Response, error) {
+					gets++
+					if !tc.answers(gets) {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					rec := httptest.NewRecorder()
+					_, _ = rec.WriteString(provisioning)
+					resp := rec.Result()
+					resp.Request = r
+					return resp, nil
+				})
+				start := time.Now()
+				got, err := c.Sandbox.WaitUntilRunning(context.Background(), "sbx_1", SandboxWaitOptions{
+					Timeout:      timeout,
+					PollInterval: time.Millisecond,
+				})
+				if elapsed := time.Since(start); elapsed != timeout {
+					t.Fatalf("wait returned after %s, want exactly the %s timeout", elapsed, timeout)
+				}
+				if err == nil {
+					t.Fatal("expected a timeout error")
+				}
+				want := "sandbox sbx_1 was not running within 50ms (last observed state: " + tc.wantState + ")"
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("timeout error = %v, want it to contain %q", err, want)
+				}
+				if errors.Is(err, context.DeadlineExceeded) != tc.wantCause {
+					t.Fatalf("timeout error = %v, want deadline cause %v", err, tc.wantCause)
+				}
+				if observed := got != nil; observed != (tc.wantState != "unknown") {
+					t.Fatalf("returned sandbox %+v does not match the reported state %q", got, tc.wantState)
+				}
+				if !tc.wantGets(gets) {
+					t.Fatalf("issued %d GET(s)", gets)
+				}
+			})
+		})
 	}
 }
+
+// sandboxBubbleClient serves requests in-process, so a test inside a synctest
+// bubble controls every clock the client reads.
+func sandboxBubbleClient(t *testing.T, rt sandboxTransport) *Client {
+	t.Helper()
+	conn, err := NewConnection(ConnectionOptions{Address: "https://example.test",
+		HTTPClient: &http.Client{Transport: rt}, AuthToken: "mgmt"})
+	if err != nil {
+		t.Fatalf("NewConnection: %v", err)
+	}
+	return New(conn)
+}
+
+type sandboxTransport func(*http.Request) (*http.Response, error)
+
+func (f sandboxTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The upload body is the raw archive with metadata in headers — not multipart,
 // and not JSON-encoded.
