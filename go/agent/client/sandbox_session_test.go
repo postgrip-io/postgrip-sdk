@@ -345,6 +345,50 @@ func TestExecSignalsEOFForNilStdin(t *testing.T) {
 	}
 }
 
+// Output written as soon as the relay accepts, before the client sends stdin
+// EOF, is part of the stream. Exec reads the connection itself, so no output
+// can arrive before a reader exists (TypeScript issue #181).
+func TestExecKeepsOutputWrittenAsSoonAsTheRelayConnects(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sessions") {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"ses_1","ticket":"pgss_t"}`))
+			return
+		}
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"*"}})
+		if err != nil {
+			return
+		}
+		ctx := r.Context()
+		chunk := bytes.Repeat([]byte("a"), 4096)
+		for sent := 0; sent < 10_000; sent += len(chunk) {
+			if 10_000-sent < len(chunk) {
+				chunk = chunk[:10_000-sent]
+			}
+			if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
+				return
+			}
+		}
+		_ = conn.Close(websocket.StatusCode(protocol.SandboxExecCloseStatusBase), "exit:0")
+	}))
+	defer server.Close()
+
+	conn, err := NewConnection(ConnectionOptions{Address: server.URL,
+		InsecureDevelopment: true, AuthToken: "mgmt"})
+	if err != nil {
+		t.Fatalf("NewConnection: %v", err)
+	}
+	var stdout bytes.Buffer
+	code, err := New(conn).Sandbox.Exec(context.Background(), "sbx_1", []string{"yes"}, nil, &stdout)
+	if err != nil || code != 0 {
+		t.Fatalf("Exec = (%d, %v), want (0, nil)", code, err)
+	}
+	if stdout.Len() != 10_000 {
+		t.Fatalf("stdout = %d bytes, want 10000", stdout.Len())
+	}
+}
+
 // A command such as true can report its process close before the client sends
 // the empty-input EOF frame. The close status is authoritative once all input
 // bytes were delivered; treating the losing EOF write as fatal loses a valid

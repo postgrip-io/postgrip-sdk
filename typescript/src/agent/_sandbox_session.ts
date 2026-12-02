@@ -1,5 +1,12 @@
 import { SANDBOX_RELAY_MAX_FRAME_BYTES, sandboxExecExitCode, sandboxInputBytes } from './_sandbox_relay.js';
 
+/**
+ * Most output a session holds before its first `onData` handler exists. A
+ * session nobody reads cannot grow without bound: past this it is closed and
+ * its exit status is unknown.
+ */
+export const SANDBOX_SESSION_MAX_UNREAD_OUTPUT_BYTES = 64 << 20;
+
 export interface SandboxWebSocketConnectOptions {
   /** Connection-level headers, including the management Authorization header. */
   readonly headers: Readonly<Record<string, string>>;
@@ -48,13 +55,32 @@ export interface SandboxSessionOptions {
  * they cannot be separated client-side. Message boundaries are otherwise
  * opaque, except that `closeInput` sends the reserved zero-length binary
  * stdin-EOF message.
+ *
+ * Output is captured from the moment the socket is created. Output that
+ * arrives before the first `onData` handler is held, up to 64 MiB, and
+ * delivered to that handler when it is registered. More unread output closes
+ * the session, and `exitCode` then resolves `undefined`.
  */
 export class SandboxSession {
   private readonly closed: Promise<number | undefined>;
+  private readonly handlers: Array<(chunk: Uint8Array) => void> = [];
   private inputClosed = false;
   private reportedExitCode: number | undefined;
+  /** Output received before any handler; `undefined` once one is registered. */
+  private unread: Uint8Array[] | undefined = [];
+  private unreadBytes = 0;
+  /** Set once unread output overflowed; the stream has a gap from then on. */
+  private overflowed = false;
 
   constructor(private readonly socket: WebSocket) {
+    // Listen before anything can await. The Node `ws` client dispatches
+    // frames that arrived with the upgrade response synchronously after
+    // `open`, before any promise continuation runs, so a listener attached
+    // once the session has been handed to the caller misses them.
+    socket.addEventListener('message', (event: MessageEvent) => {
+      const chunk = messageBytes(event.data);
+      if (chunk !== undefined) this.receive(chunk);
+    });
     this.closed = new Promise((resolve) => {
       socket.addEventListener('close', (event) => {
         this.reportedExitCode = sandboxExecExitCode(event.code);
@@ -89,14 +115,20 @@ export class SandboxSession {
     this.inputClosed = true;
   }
 
-  /** Registers a handler for sandbox output. */
+  /**
+   * Registers a handler for sandbox output.
+   *
+   * The first handler receives, before this returns, the output that arrived
+   * since the socket was created and has not been delivered. Every handler
+   * receives the output that arrives after it is registered.
+   */
   onData(handler: (chunk: Uint8Array) => void): void {
-    this.socket.addEventListener('message', (event: MessageEvent) => {
-      const data = event.data;
-      if (data instanceof ArrayBuffer) handler(new Uint8Array(data));
-      else if (data instanceof Uint8Array) handler(data);
-      else if (typeof data === 'string') handler(new TextEncoder().encode(data));
-    });
+    this.handlers.push(handler);
+    const unread = this.unread;
+    if (unread === undefined) return;
+    this.unread = undefined;
+    this.unreadBytes = 0;
+    for (const chunk of unread) handler(chunk);
   }
 
   /**
@@ -114,6 +146,35 @@ export class SandboxSession {
   close(): void {
     this.socket.close();
   }
+
+  private receive(chunk: Uint8Array): void {
+    if (this.overflowed) return;
+    const unread = this.unread;
+    if (unread === undefined) {
+      for (const handler of this.handlers) handler(chunk);
+      return;
+    }
+    if (chunk.byteLength > SANDBOX_SESSION_MAX_UNREAD_OUTPUT_BYTES - this.unreadBytes) {
+      // Nobody is reading. Dropping output would hand a later handler a
+      // stream with a silent gap, so end the session instead: its exit
+      // status resolves undefined, as for any transport close. Messages that
+      // arrive while it closes would follow the gap, so they are ignored too.
+      this.overflowed = true;
+      unread.length = 0;
+      this.unreadBytes = 0;
+      this.socket.close();
+      return;
+    }
+    unread.push(chunk);
+    this.unreadBytes += chunk.byteLength;
+  }
+}
+
+function messageBytes(data: unknown): Uint8Array | undefined {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (data instanceof Uint8Array) return data;
+  if (typeof data === 'string') return new TextEncoder().encode(data);
+  return undefined;
 }
 
 /**
@@ -127,13 +188,15 @@ export async function openSandboxSession(
 ): Promise<SandboxSession> {
   const socket = createWebSocket(url, options);
   socket.binaryType = 'arraybuffer';
+  // Construct the session, and so its message listener, before awaiting open.
+  const session = new SandboxSession(socket);
   await new Promise<void>((resolve, reject) => {
     socket.addEventListener('open', () => resolve(), { once: true });
     socket.addEventListener('error', () => reject(new Error('postgrip-agent: sandbox relay dial failed')), {
       once: true,
     });
   });
-  return new SandboxSession(socket);
+  return session;
 }
 
 type HeaderCapableWebSocketConstructor = new (

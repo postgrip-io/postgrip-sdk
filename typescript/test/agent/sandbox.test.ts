@@ -12,6 +12,7 @@ import {
   sandboxExecExitCode,
   sandboxRelayUrl,
 } from '../../src/agent/sandbox.js';
+import { SANDBOX_SESSION_MAX_UNREAD_OUTPUT_BYTES } from '../../src/agent/_sandbox_session.js';
 import type { Sandbox } from '../../src/agent/types.js';
 import type { WebSocket as RelaySocket } from 'ws';
 
@@ -55,7 +56,12 @@ interface FakeExecRelay {
  * `chunkBytes` chunks until `limitBytes` or the client closes, then optionally
  * exits 0.
  */
-async function fakeExecRelay(chunkBytes: number, limitBytes = Infinity, exitWhenDone = false): Promise<FakeExecRelay> {
+async function fakeExecRelay(
+  chunkBytes: number,
+  limitBytes = Infinity,
+  exitWhenDone = false,
+  startOnConnect = false,
+): Promise<FakeExecRelay> {
   const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>((resolve) => relay.once('listening', resolve));
   const port = (relay.address() as AddressInfo).port;
@@ -78,8 +84,13 @@ async function fakeExecRelay(chunkBytes: number, limitBytes = Infinity, exitWhen
       sent += next;
       setImmediate(pump);
     };
-    // Start on the stdin-EOF message, as the exec test above does, so output
-    // begins once the client is reading.
+    // By default start on the stdin-EOF message, as the exec test above does.
+    // startOnConnect instead models a command that writes before reading
+    // stdin, so output races the client's handler registration.
+    if (startOnConnect) {
+      pump();
+      return;
+    }
     socket.on('message', (data: Buffer) => {
       if (data.byteLength === 0) pump();
     });
@@ -479,6 +490,47 @@ describe('sandbox client', () => {
     }
   });
 
+  it('keeps output a command writes as soon as the relay connects', async () => {
+    const relay = await fakeExecRelay(4096, 10_000, true, true);
+    try {
+      const { client } = await sandboxClient(
+        () => jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+        true,
+      );
+      const result = await client.sandbox.exec('sbx_1', ['yes'], {
+        relayBaseUrl: relay.baseUrl,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.output.byteLength).toBe(10_000);
+    } finally {
+      await relay.stop();
+    }
+  });
+
+  it('holds early output for an openSession caller that reads later', async () => {
+    const relay = await fakeExecRelay(4096, 10_000, true, true);
+    try {
+      const { client } = await sandboxClient(
+        () => jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
+        true,
+      );
+      const session = await client.sandbox.openSession('sbx_1', 'exec', {
+        command: ['yes'],
+        relayBaseUrl: relay.baseUrl,
+      });
+      // Let the whole command run before anyone reads.
+      const exitCode = await session.exitCode();
+      let received = 0;
+      session.onData((chunk) => {
+        received += chunk.byteLength;
+      });
+      expect(exitCode).toBe(0);
+      expect(received).toBe(10_000);
+    } finally {
+      await relay.stop();
+    }
+  });
+
   it('rejects an invalid maxOutputBytes before creating a remote session', async () => {
     const { client, fetchImpl } = await sandboxClient(() =>
       jsonResponse({ id: 'ses_1', ticket: 'pgss_t' }, 201),
@@ -677,6 +729,48 @@ describe('sandbox wait and session preconditions', () => {
     });
     await opening;
     expect(receivedHeaders?.authorization).toBe('Bearer mgmt-token');
+  });
+});
+
+describe('sandbox session output delivery', () => {
+  class FakeSocket extends EventTarget {
+    binaryType: BinaryType = 'arraybuffer';
+    readonly close = vi.fn();
+    send(): void {}
+    deliver(data: ArrayBuffer | string): void {
+      this.dispatchEvent(new MessageEvent('message', { data }));
+    }
+  }
+
+  it('delivers held output to the first handler, then live output to every handler', () => {
+    const socket = new FakeSocket();
+    const session = new SandboxSession(socket as unknown as WebSocket);
+    socket.deliver(new TextEncoder().encode('one ').buffer);
+    socket.deliver('two ');
+    const first: string[] = [];
+    session.onData((chunk) => first.push(new TextDecoder().decode(chunk)));
+    expect(first).toEqual(['one ', 'two ']);
+    const second: string[] = [];
+    session.onData((chunk) => second.push(new TextDecoder().decode(chunk)));
+    socket.deliver('three');
+    expect(first).toEqual(['one ', 'two ', 'three']);
+    expect(second).toEqual(['three']);
+    expect(socket.close).not.toHaveBeenCalled();
+  });
+
+  it('closes a session whose unread output exceeds the bound', () => {
+    const socket = new FakeSocket();
+    const session = new SandboxSession(socket as unknown as WebSocket);
+    socket.deliver(new ArrayBuffer(SANDBOX_SESSION_MAX_UNREAD_OUTPUT_BYTES));
+    expect(socket.close).not.toHaveBeenCalled();
+    socket.deliver(new ArrayBuffer(1));
+    expect(socket.close).toHaveBeenCalledOnce();
+    // The held output is released, and nothing after the gap is delivered.
+    const received: number[] = [];
+    session.onData((chunk) => received.push(chunk.byteLength));
+    socket.deliver(new ArrayBuffer(2));
+    expect(received).toEqual([]);
+    expect(socket.close).toHaveBeenCalledOnce();
   });
 });
 

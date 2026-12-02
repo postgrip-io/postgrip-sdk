@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `SandboxSession` keeps output that arrives before its first `onData`
+  handler. With the default Node relay WebSocket, frames that arrived together
+  with the connection's upgrade response were dispatched before `exec` or an
+  `openSession` caller could register a handler, and were lost: a command
+  that wrote at once could return only part of its output. The session now
+  listens from the moment it dials and delivers held output to the first
+  handler, in order. At most 64 MiB is held; more output with no handler
+  closes the session, whose `exitCode` then resolves `undefined`.
+
 - `workflowInfo()` returns `now`, the workflow's logical time from durable
   history, as a new `Date`. It starts at the workflow's
   `WorkflowExecutionStarted` event, or the workflow task's `created_at`, and
