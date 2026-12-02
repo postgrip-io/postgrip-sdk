@@ -3,6 +3,7 @@ import { Connection, type IdempotencyOptions } from './connection.js';
 import { TaskFailedError, TimeoutFailure } from './errors.js';
 import { abortableDelay } from '../internal/polling.js';
 import { describeWorkflowExecution, describeWorkflowTask, memoWithWorkflowUI } from './_workflow_models.js';
+import { resolvePollIntervalMs } from './_poll_interval.js';
 import type {
   BackfillScheduleRequest,
   BackfillScheduleResponse,
@@ -41,6 +42,10 @@ export interface ClientOptions {
 }
 
 export interface WatchEventsOptions {
+  /**
+   * Defaults to 1000 ms. Must be a positive number of milliseconds no greater
+   * than 2_147_483_647; anything else throws a `TypeError` before polling.
+   */
   pollIntervalMs?: number;
   signal?: AbortSignal;
 }
@@ -96,8 +101,10 @@ export class WorkflowClient {
     workflow: WF | string,
     options: WorkflowStartOptions<Parameters<WF>> & { pollIntervalMs?: number; timeoutMs?: number } = {},
   ): Promise<Awaited<ReturnType<WF>>> {
+    // Validate before starting: a workflow the call cannot wait for must not run.
+    const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1000);
     const handle = await this.start(workflow, options);
-    return handle.result({ pollIntervalMs: options.pollIntervalMs, timeoutMs: options.timeoutMs });
+    return handle.result({ pollIntervalMs, timeoutMs: options.timeoutMs });
   }
 
   /**
@@ -243,8 +250,8 @@ export class WorkflowHandle<R = unknown> {
   }
 
   async result(options: { pollIntervalMs?: number; timeoutMs?: number } = {}): Promise<R> {
+    const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1000);
     const started = Date.now();
-    const pollIntervalMs = options.pollIntervalMs ?? 1000;
     let taskId = await this.resolveTaskId();
     for (;;) {
       const task = await this.connection.getTask<WorkflowPayload, R>(taskId);
@@ -280,6 +287,8 @@ export class WorkflowHandle<R = unknown> {
   }
 
   async *watchEvents(options: WatchEventsOptions = {}): AsyncGenerator<TaskEvent, void, void> {
+    // Validate before resolving the task, which may itself be a request.
+    resolvePollIntervalMs(options.pollIntervalMs, 1000);
     let taskId: string;
     try {
       taskId = await this.resolveTaskId(options.signal);
@@ -418,8 +427,8 @@ export class WorkflowUpdateHandle<R = unknown> {
   ) {}
 
   async result(options: { pollIntervalMs?: number; timeoutMs?: number } = {}): Promise<R> {
+    const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 50);
     const started = Date.now();
-    const pollIntervalMs = options.pollIntervalMs ?? 50;
     for (;;) {
       const current = await this.connection.getTask<WorkflowUpdatePayload, R>(this.updateId);
       if (current.state === 'succeeded') return current.result?.value as R;
@@ -650,7 +659,7 @@ async function* watchTaskEvents(
   options: WatchEventsOptions,
 ): AsyncGenerator<TaskEvent, void, void> {
   const { signal } = options;
-  const pollIntervalMs = options.pollIntervalMs ?? 1000;
+  const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1000);
   const seen = new Set<string>();
   try {
     while (!signal?.aborted) {

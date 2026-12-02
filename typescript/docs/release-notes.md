@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Every `pollIntervalMs` option is validated: `AgentOptions`,
+  `WorkflowClient.execute`, `WorkflowHandle.result`,
+  `WorkflowUpdateHandle.result`, `WatchEventsOptions` and
+  `SandboxWaitOptions`. A value of 0, a negative, NaN or infinite value, or
+  one above 2_147_483_647 ms made the timer fire after about 1 ms, so polling
+  ran in a tight loop. Such a value now throws a `TypeError` before the first
+  request, and `execute` throws before it starts the workflow.
+
 - `SandboxSession` keeps output that arrives before its first `onData`
   handler. With the default Node relay WebSocket, frames that arrived together
   with the connection's upgrade response were dispatched before `exec` or an
