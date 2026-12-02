@@ -1,5 +1,6 @@
 import type { Connection } from './connection.js';
 import { resolvePollIntervalMs } from './_poll_interval.js';
+import { resolveWaitTimeoutMs } from './_wait_timeout.js';
 import {
   SANDBOX_EXEC_CLOSE_STATUS_BASE,
   SANDBOX_EXEC_CLOSE_STATUS_MAX,
@@ -40,7 +41,11 @@ export {
 export type { SandboxSessionOptions, SandboxWebSocketConnectOptions, SandboxWebSocketFactory };
 
 export interface SandboxWaitOptions {
-  /** Defaults to 120_000 ms. */
+  /**
+   * Defaults to 120_000 ms. Must be a positive number of milliseconds no
+   * greater than 2_147_483_647; anything else throws a `TypeError` before
+   * polling.
+   */
   timeoutMs?: number;
   /**
    * Defaults to 1_000 ms. Must be a positive number of milliseconds no greater
@@ -145,7 +150,7 @@ export class SandboxClient {
    * the sandbox and create a corrected one.
    */
   async waitUntilRunning(sandboxId: string, options: SandboxWaitOptions = {}): Promise<Sandbox> {
-    const timeoutMs = options.timeoutMs ?? 120_000;
+    const timeoutMs = resolveWaitTimeoutMs(options.timeoutMs, 120_000);
     const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1_000);
     const deadline = Date.now() + timeoutMs;
     let last: Sandbox | undefined;

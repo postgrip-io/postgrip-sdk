@@ -4,6 +4,7 @@ import { TaskFailedError, TimeoutFailure } from './errors.js';
 import { abortableDelay } from '../internal/polling.js';
 import { describeWorkflowExecution, describeWorkflowTask, memoWithWorkflowUI } from './_workflow_models.js';
 import { resolvePollIntervalMs } from './_poll_interval.js';
+import { resolveWaitTimeoutMs } from './_wait_timeout.js';
 import type {
   BackfillScheduleRequest,
   BackfillScheduleResponse,
@@ -103,8 +104,9 @@ export class WorkflowClient {
   ): Promise<Awaited<ReturnType<WF>>> {
     // Validate before starting: a workflow the call cannot wait for must not run.
     const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1000);
+    const timeoutMs = resolveWaitTimeoutMs(options.timeoutMs);
     const handle = await this.start(workflow, options);
-    return handle.result({ pollIntervalMs, timeoutMs: options.timeoutMs });
+    return handle.result({ pollIntervalMs, timeoutMs });
   }
 
   /**
@@ -251,6 +253,7 @@ export class WorkflowHandle<R = unknown> {
 
   async result(options: { pollIntervalMs?: number; timeoutMs?: number } = {}): Promise<R> {
     const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 1000);
+    const timeoutMs = resolveWaitTimeoutMs(options.timeoutMs);
     const started = Date.now();
     let taskId = await this.resolveTaskId();
     for (;;) {
@@ -275,7 +278,7 @@ export class WorkflowHandle<R = unknown> {
         }
         throw new TaskFailedError(task.id, task.error ?? 'workflow failed');
       }
-      if (options.timeoutMs != null && Date.now() - started > options.timeoutMs) {
+      if (timeoutMs != null && Date.now() - started > timeoutMs) {
         throw new TimeoutFailure(`workflow ${this.resolvedWorkflowId} timed out`);
       }
       await delay(pollIntervalMs);
@@ -428,6 +431,7 @@ export class WorkflowUpdateHandle<R = unknown> {
 
   async result(options: { pollIntervalMs?: number; timeoutMs?: number } = {}): Promise<R> {
     const pollIntervalMs = resolvePollIntervalMs(options.pollIntervalMs, 50);
+    const timeoutMs = resolveWaitTimeoutMs(options.timeoutMs);
     const started = Date.now();
     for (;;) {
       const current = await this.connection.getTask<WorkflowUpdatePayload, R>(this.updateId);
@@ -435,7 +439,7 @@ export class WorkflowUpdateHandle<R = unknown> {
       if (current.state === 'failed') {
         throw new TaskFailedError(current.id, current.error ?? 'workflow update failed');
       }
-      if (options.timeoutMs != null && Date.now() - started > options.timeoutMs) {
+      if (timeoutMs != null && Date.now() - started > timeoutMs) {
         throw new TimeoutFailure(`workflow update ${this.updateId} timed out`);
       }
       await delay(pollIntervalMs);
