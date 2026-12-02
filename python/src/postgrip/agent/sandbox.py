@@ -32,6 +32,7 @@ from ._sandbox_transport import (  # noqa: F401 - re-exported public names
     _same_origin_websocket_connection_factory,
     upload_archive,
 )
+from ._wait_options import resolve_poll_interval, resolve_wait_timeout
 from .errors import SandboxOutputLimitError
 from .openapi import (
     OperationId,
@@ -196,7 +197,13 @@ class SandboxClient:
         up to 5 attempts with backoff, so waiting again can succeed. When the
         request itself causes the failure, such as an image that cannot be
         pulled, delete the sandbox and create a corrected one.
+
+        ``timeout`` and ``poll_interval`` are seconds: positive, finite and no
+        greater than 2_147_483.647, or ``ValueError`` is raised before the
+        first request. ``timeout=None`` means the 120-second default.
         """
+        timeout = resolve_wait_timeout(timeout, 120.0)
+        poll_interval = resolve_poll_interval(poll_interval)
         deadline = time.monotonic() + timeout
         last: Mapping[str, Any] = {}
         while True:

@@ -240,9 +240,9 @@ class WorkflowResultTests(unittest.TestCase):
             connection = make_connection()
             handle = WorkflowHandle(connection, "workflow-1", task_id="task-1")
             if wait == "sync":
-                value = handle.result_sync(poll_interval=0)
+                value = handle.result_sync(poll_interval=0.001)
             else:
-                value = asyncio.run(handle.result(poll_interval=0))
+                value = asyncio.run(handle.result(poll_interval=0.001))
             outcomes.append((value, connection.reads, handle.task_id))
         return outcomes
 
@@ -281,9 +281,9 @@ class WorkflowResultTests(unittest.TestCase):
             handle = WorkflowHandle(connection, "workflow-1", task_id="task-1")
             with self.subTest(wait=wait), self.assertRaisesRegex(TaskFailedError, "boom"):
                 if wait == "sync":
-                    handle.result_sync(poll_interval=0)
+                    handle.result_sync(poll_interval=0.001)
                 else:
-                    asyncio.run(handle.result(poll_interval=0))
+                    asyncio.run(handle.result(poll_interval=0.001))
 
     def test_raises_timeout_while_task_is_running(self) -> None:
         for wait in ("sync", "async"):

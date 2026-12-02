@@ -1,7 +1,7 @@
 # Validate TypeScript wait timeouts
 
 Implements SDK issue #198. Status: implemented in TypeScript. Go needs no
-change. Python's matching gap is recorded below and handled by issue #197.
+change. Python's matching gap, recorded below, is fixed by issue #197.
 Local tests are the evidence; no live run.
 
 ## Problem and scope
@@ -71,7 +71,8 @@ option is omitted and the wait allows that.
   `execute_workflow`, `query`, `execute_update` and
   `SandboxClient.wait_until_running` has the same gaps: NaN and infinity never
   expire and zero or negative values give up after the first read. Issue #197
-  validates them with the same accepted range in seconds.
+  validates them with the same accepted range in seconds; see
+  [Python wait option validation](python-wait-option-validation-20261201.md).
 
 ## Changes
 

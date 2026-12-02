@@ -1,7 +1,7 @@
 # Validate TypeScript poll intervals
 
 Implements SDK issue #183. Status: implemented in TypeScript. Go needs no
-change; Python has a related gap recorded below and left to its own issue.
+change; Python's related gap, recorded below, is fixed by issue #197.
 Local tests are the evidence; no live run.
 
 ## Problem and scope
@@ -59,8 +59,8 @@ positive, finite delay within the platform timer limit.
   `watch_events`; 24770 `asyncio.sleep(-1)` calls in 50 ms locally), while
   `time.sleep` in `result_sync` and `wait_until_running` raises `ValueError`.
   NaN waits forever in `asyncio.sleep`, and the Agent's `int(poll_interval)`
-  raises at the first poll. This issue is TypeScript-scoped, so the Python
-  fix needs its own issue and design.
+  raises at the first poll. Issue #197 applies the same range in seconds; see
+  [Python wait option validation](python-wait-option-validation-20261201.md).
 
 ## Changes
 
