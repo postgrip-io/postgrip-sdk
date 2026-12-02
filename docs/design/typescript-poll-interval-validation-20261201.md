@@ -35,7 +35,7 @@ positive, finite delay within the platform timer limit.
   (2_147_483_647, from `_lease.ts`). Anything else throws a `TypeError`, as
   `historyLimits` does for its options. Fractional milliseconds stay valid.
 - The value is validated before the first request. `Agent.create` rejects
-  before the Agent is built. `WorkflowClient.execute` rejects before it
+  before its health request. `WorkflowClient.execute` rejects before it
   starts a workflow it could not wait for. `WorkflowHandle.watchEvents`
   rejects before it resolves the task ID, and every other `watchEvents`
   rejects on its first `next()`. `waitUntilRunning` and both `result` methods
@@ -85,7 +85,8 @@ defaults behave as before.
 
 `typescript/test/agent/poll-interval.test.ts` covers the policy and every
 public entry point with a recording connection: each invalid value rejects
-with `TypeError` and no request is sent, while a 20 ms Agent poll interval
+with `TypeError` and no request (including the Agent's health check) is
+sent, while a 20 ms Agent poll interval
 keeps the loops to tens of polls over 100 ms. Against `main` the four
 entry-point tests fail (the Agent is created, and the waits poll until the
 test times out). `module-ownership.test.ts` keeps the policy free of

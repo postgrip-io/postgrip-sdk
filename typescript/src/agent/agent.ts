@@ -100,6 +100,8 @@ export class Agent {
   }
 
   static async create(options: AgentOptions): Promise<Agent> {
+    // Reject an invalid option before the health request, not after it.
+    resolvePollIntervalMs(options.pollIntervalMs, 1000);
     await options.connection.health();
     return new Agent(options);
   }

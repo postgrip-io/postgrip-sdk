@@ -70,6 +70,7 @@ describe('pollIntervalMs validation at the public boundary', () => {
         }),
         String(pollIntervalMs),
       ).rejects.toThrow(/pollIntervalMs must be a positive number/);
+      expect(connection.health).not.toHaveBeenCalled();
       expect(connection.pollTaskResponse).not.toHaveBeenCalled();
     }
   });
