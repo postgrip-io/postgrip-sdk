@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Every wait `timeoutMs` option is validated: `WorkflowClient.execute`,
+  `WorkflowHandle.result`, `WorkflowUpdateHandle.result` and
+  `SandboxWaitOptions`. A NaN, infinite or over-limit result timeout never
+  expired, a zero or negative one gave up after one read, and the sandbox wait
+  failed with an unrelated aborted-request or range error. A value of 0, a
+  negative, NaN or infinite value, or one above 2_147_483_647 ms now throws a
+  `TypeError` before the first request, and `execute` throws before it starts
+  the workflow. Omit the option for an unbounded result wait.
+
 - Every `pollIntervalMs` option is validated: `AgentOptions`,
   `WorkflowClient.execute`, `WorkflowHandle.result`,
   `WorkflowUpdateHandle.result`, `WatchEventsOptions` and

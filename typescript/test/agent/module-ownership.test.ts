@@ -66,6 +66,10 @@ describe('Agent client module ownership', () => {
     expect(relativeImports(await source('_lease.ts'))).toEqual([]);
   });
 
+  it('keeps wait timeout policy free of transport and orchestration', async () => {
+    expect(relativeImports(await source('_wait_timeout.ts'))).toEqual(['./_lease.js']);
+  });
+
   it('gives the archive upload adapter no dependency on the connection or clients', async () => {
     expect(relativeImports(await source('_archive_upload.ts'))).toEqual(['./generated/openapi.js']);
   });
