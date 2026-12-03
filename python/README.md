@@ -39,7 +39,7 @@ dependency for Agent signing; interactive sandbox WebSockets use the optional
 
 See the repository [quick start](../README.md), [authentication
 model](../docs/authentication.md), and [generated API
-reference](../docs/reference/511df92979949a35b20dfe1cdb4da3384325a4d794b0d7370ae3a8ff7a2b25f0/README.md).
+reference](../docs/reference/f2ed58192b2dbfe71a163a30c3ed58860db8257da41b04f28e2eabb3c2085f52/README.md).
 Durable public Worker creation is covered in the [Worker bootstrap
 guide](../docs/worker-bootstrap.md).
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Service contract bundle `f2ed5819…`: creating an app whose `github`
+  repository is bound to a connected GitHub account (by `installationRef` or
+  the owner rule) reads the repository through that account and stores its
+  GitHub ID as `externalRepoId`. A repository the account cannot see is refused
+  with `422 GITHUB_REPOSITORY_NOT_VISIBLE`, a GitHub that does not answer with
+  `502 GITHUB_UNAVAILABLE`, and an account that changed during the request
+  with `409 GITHUB_ACCOUNT_CHANGED`. `updateServiceRepository` refuses to
+  change a bound app's provider, owner, name or `externalRepoId` with `409
+  CONFIGURATION_IMMUTABLE`. Descriptions only: no generated type changes.
+
 - `SandboxClient.waitUntilRunning` ends at its deadline the way Go's
   `WaitUntilRunning` does. A deadline that landed during a read used to
   reject with the aborted request's `TimeoutError`; it now rejects with the
