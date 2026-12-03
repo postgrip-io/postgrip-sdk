@@ -3048,7 +3048,7 @@
             }
           },
           "409": {
-            "description": "Conflict. `GITHUB_INSTALLATION_REQUIRED`: `repository.installationRef` is not an active GitHub account of the organization. `GITHUB_INSTALLATION_MISMATCH`: its login does not own `repository.repoOwner`. `WORKER_REVOKED`: `defaultWorkerId` names a Worker that was revoked after the request's pre-check (`details.workerId`); revoked is terminal. `NO_ELIGIBLE_WORKER`: `defaultWorkerId` names a Worker that is not trusted, recently online and capable, including one already revoked, removed or replaced. `WORKER_UPGRADE_REQUIRED`: the Worker runs a version below the one the control plane expects; upgrade the Worker and retry. `NO_ELIGIBLE_WORKER` and `WORKER_UPGRADE_REQUIRED` are not stored against the Idempotency-Key, so a retry with the same key runs again. Other conflicts on this route also use this status.",
+            "description": "Conflict. `GITHUB_INSTALLATION_REQUIRED`: `repository.installationRef` is not an active GitHub account of the organization. `GITHUB_INSTALLATION_MISMATCH`: its login does not own `repository.repoOwner`. `GITHUB_ACCOUNT_CHANGED`: the GitHub account the app would be bound to changed while it was created; retry. `WORKER_REVOKED`: `defaultWorkerId` names a Worker that was revoked after the request's pre-check (`details.workerId`); revoked is terminal. `NO_ELIGIBLE_WORKER`: `defaultWorkerId` names a Worker that is not trusted, recently online and capable, including one already revoked, removed or replaced. `WORKER_UPGRADE_REQUIRED`: the Worker runs a version below the one the control plane expects; upgrade the Worker and retry. `NO_ELIGIBLE_WORKER` and `WORKER_UPGRADE_REQUIRED` are not stored against the Idempotency-Key, so a retry with the same key runs again. Other conflicts on this route also use this status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5901,7 +5901,7 @@
           "Administration"
         ],
         "summary": "Update Service Repository",
-        "description": "Changes the app's repository. A change that points a `gitlab` or `bitbucket` app at another repository reads that repository's visibility anonymously first, as creation does: PostGrip accepts no source credential for those providers yet, so a private repository, or one that does not exist, is refused with `422` `REPOSITORY_NOT_PUBLIC` (`details.provider`), and a visibility the provider does not answer with `503` `REPOSITORY_VISIBILITY_UNAVAILABLE`.",
+        "description": "Changes the app's repository. A change that points a `gitlab` or `bitbucket` app at another repository reads that repository's visibility anonymously first, as creation does: PostGrip accepts no source credential for those providers yet, so a private repository, or one that does not exist, is refused with `422` `REPOSITORY_NOT_PUBLIC` (`details.provider`), and a visibility the provider does not answer with `503` `REPOSITORY_VISIBILITY_UNAVAILABLE`. An app bound to a GitHub account (`repository.bound`) keeps its repository: a change to its `provider`, `repoOwner` or `repoName` other than letter case, or to its `externalRepoId`, clearing included, is refused with `409` `CONFIGURATION_IMMUTABLE`; `defaultBranch`, `projectPath` and `dockerfilePath` still change.",
         "x-postgrip-sdk-generate": true,
         "x-postgrip-auth-lane": "service-management",
         "x-postgrip-required-scopes": [
@@ -10617,7 +10617,7 @@
             "type": "string",
             "pattern": "^github-installation:[1-9][0-9]*$",
             "example": "github-installation:1",
-            "description": "`github` only: the connected GitHub account (installation) to read the repository through, as listServiceGitHubAccounts lists it. It must be an active account of the organization, else `409` `GITHUB_INSTALLATION_REQUIRED`, whose login owns `repoOwner` (letter case does not matter), else `409` `GITHUB_INSTALLATION_MISMATCH` with `details.installationRef` and `details.login`. Not in the form `github-installation:{id}`: `400` `INVALID_INSTALLATION_REF`; with another provider: `400` `VALIDATION`. Omitted, the app is bound to the one active account whose login owns `repoOwner`, and to none when there is no such account or several. The answer's `repository.bound` and `repository.gitHubInstallationRef` report the binding."
+            "description": "`github` only: the connected GitHub account (installation) to read the repository through, as listServiceGitHubAccounts lists it. It must be an active account of the organization, else `409` `GITHUB_INSTALLATION_REQUIRED`, whose login owns `repoOwner` (letter case does not matter), else `409` `GITHUB_INSTALLATION_MISMATCH` with `details.installationRef` and `details.login`. Not in the form `github-installation:{id}`: `400` `INVALID_INSTALLATION_REF`; with another provider: `400` `VALIDATION`. Omitted, the app is bound to the one active account whose login owns `repoOwner`, and to none when there is no such account or several. The answer's `repository.bound` and `repository.gitHubInstallationRef` report the binding. A bound app's repository is read through its account before anything is written, and its GitHub repository ID is stored as `externalRepoId`: a repository the account cannot see is refused with `422` `GITHUB_REPOSITORY_NOT_VISIBLE`, an account that is no longer active with `409` `GITHUB_INSTALLATION_REQUIRED`, a GitHub that does not answer with `502` `GITHUB_UNAVAILABLE`, and an account that changed while the app was created with `409` `GITHUB_ACCOUNT_CHANGED`, which may be retried."
           },
           "repoOwner": {
             "type": "string"
@@ -10635,7 +10635,8 @@
             "type": "string"
           },
           "externalRepoId": {
-            "type": "string"
+            "type": "string",
+            "description": "The repository's ID at its provider. For an app bound to a GitHub account (see `installationRef`) it is the GitHub repository ID: a decimal integer, else `400` `VALIDATION`, that must name `repoOwner`/`repoName` under that account, else `422` `GITHUB_REPOSITORY_NOT_VISIBLE`. Omitted, PostGrip stores the ID GitHub reports. An unbound app stores the value as sent."
           }
         }
       },
