@@ -265,8 +265,15 @@ type OpenAPIDeployment struct {
 	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 type OpenAPIServiceStatus struct {
-	Service      OpenAPIService       `json:"service"`
-	Environments []OpenAPIEnvironment `json:"environments"`
+	Service                 OpenAPIService                         `json:"service"`
+	Environments            []OpenAPIEnvironment                   `json:"environments"`
+	DefaultBranchDeployment *OpenAPIServiceDefaultBranchDeployment `json:"defaultBranchDeployment,omitempty"`
+}
+type OpenAPIServiceDefaultBranchDeployment struct {
+	Branch          string  `json:"branch"`
+	Deploys         bool    `json:"deploys"`
+	EnvironmentId   *string `json:"environmentId,omitempty"`
+	EnvironmentName *string `json:"environmentName,omitempty"`
 }
 type OpenAPIServiceList struct {
 	Items          []OpenAPIService `json:"items"`
@@ -2420,6 +2427,7 @@ type Service = OpenAPIService
 type Environment = OpenAPIEnvironment
 type Deployment = OpenAPIDeployment
 type ServiceStatus = OpenAPIServiceStatus
+type ServiceDefaultBranchDeployment = OpenAPIServiceDefaultBranchDeployment
 type ServiceList = OpenAPIServiceList
 type EnvironmentList = OpenAPIEnvironmentList
 type DeploymentList = OpenAPIDeploymentList
@@ -2614,4 +2622,4 @@ type ServiceTrafficReportFanout = OpenAPIServiceTrafficReportFanout
 type ServiceTrafficSettingsFanout = OpenAPIServiceTrafficSettingsFanout
 type ServiceTrafficMaintenanceFanout = OpenAPIServiceTrafficMaintenanceFanout
 
-const openAPITypesSpecSHA256 = "44373b9122adf573d2097f6926d324a60b890d66960e3a784b5405f26804068e"
+const openAPITypesSpecSHA256 = "bb9ce2394ecdcf539f5aa774a25f86a38e5f48aad950ddf358e6da140bad1549"

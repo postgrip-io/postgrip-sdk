@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Service contract bundle `ccd84bb9…`: `getServiceStatus` answers, for an app
+  with a linked repository, `defaultBranchDeployment`: the repository's
+  default `branch`, whether a push to it `deploys`, and, when it does, the
+  `environmentId` and `environmentName` it deploys to. It judges every
+  environment of the app with the push webhook's own selection, whatever the
+  `environment` query selects. New type
+  `OpenAPIServiceDefaultBranchDeployment`; optional field on
+  `OpenAPIServiceStatus`.
+
 - Service contract bundle `f2ed5819…`: creating an app whose `github`
   repository is bound to a connected GitHub account (by `installationRef` or
   the owner rule) reads the repository through that account and stores its

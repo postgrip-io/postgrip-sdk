@@ -1,4 +1,4 @@
 # Versioned PostGrip API reference
 
-- [Latest](./f2ed58192b2dbfe71a163a30c3ed58860db8257da41b04f28e2eabb3c2085f52/README.md)
-- Contract bundle: `f2ed58192b2dbfe71a163a30c3ed58860db8257da41b04f28e2eabb3c2085f52`
+- [Latest](./ccd84bb9fcfa81d0a9ecfcca6ca92b95e1a1f7c6761ccb976964a7810c43f837/README.md)
+- Contract bundle: `ccd84bb9fcfa81d0a9ecfcca6ca92b95e1a1f7c6761ccb976964a7810c43f837`

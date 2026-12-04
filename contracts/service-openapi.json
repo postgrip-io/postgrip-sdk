@@ -9881,6 +9881,37 @@
             "items": {
               "$ref": "#/components/schemas/Environment"
             }
+          },
+          "defaultBranchDeployment": {
+            "$ref": "#/components/schemas/ServiceDefaultBranchDeployment"
+          }
+        }
+      },
+      "ServiceDefaultBranchDeployment": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Whether a push to the app's repository default branch deploys, answered with the environment selection the push webhook makes for it. Computed on read from all of the app's environments, whatever the status request's environment query selects. Present only for an app service with a linked repository.",
+        "required": [
+          "branch",
+          "deploys"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "description": "The default branch judged: the repository's stored default branch, or main when none is stored."
+          },
+          "deploys": {
+            "type": "boolean",
+            "description": "Whether a push to branch selects an environment to deploy. When false, merges to the default branch are not deployed."
+          },
+          "environmentId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The environment a push to branch deploys. Present only when deploys is true."
+          },
+          "environmentName": {
+            "type": "string",
+            "description": "That environment's name. Present only when deploys is true."
           }
         }
       },
