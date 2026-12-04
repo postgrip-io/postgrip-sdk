@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	OpenAPISpecSHA256           = "44373b9122adf573d2097f6926d324a60b890d66960e3a784b5405f26804068e"
-	OpenAPIContractBundleSHA256 = "f2ed58192b2dbfe71a163a30c3ed58860db8257da41b04f28e2eabb3c2085f52"
+	OpenAPISpecSHA256           = "bb9ce2394ecdcf539f5aa774a25f86a38e5f48aad950ddf358e6da140bad1549"
+	OpenAPIContractBundleSHA256 = "ccd84bb9fcfa81d0a9ecfcca6ca92b95e1a1f7c6761ccb976964a7810c43f837"
 	OpenAPIOperationCount       = 128
 )
 

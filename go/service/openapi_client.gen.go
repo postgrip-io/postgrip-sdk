@@ -1983,4 +1983,4 @@ func (c *OpenAPIClient) VerifyServiceDomain(ctx context.Context, serviceId strin
 // connection operations, which use Connection's custom adapters.
 const OpenAPIClientOperationCount = 128
 
-const openAPIClientSpecSHA256 = "44373b9122adf573d2097f6926d324a60b890d66960e3a784b5405f26804068e"
+const openAPIClientSpecSHA256 = "bb9ce2394ecdcf539f5aa774a25f86a38e5f48aad950ddf358e6da140bad1549"

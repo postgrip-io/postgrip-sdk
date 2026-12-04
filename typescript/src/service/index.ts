@@ -303,6 +303,7 @@ export type {
   OpenAPIServiceDNSProviderBinding,
   OpenAPIServiceDNSProviderRecordResult,
   OpenAPIServiceDNSRecord,
+  OpenAPIServiceDefaultBranchDeployment,
   OpenAPIServiceDeletionResponse,
   OpenAPIServiceDeploymentScreenshot,
   OpenAPIServiceDomain,
