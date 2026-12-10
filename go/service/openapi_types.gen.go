@@ -2622,4 +2622,4 @@ type ServiceTrafficReportFanout = OpenAPIServiceTrafficReportFanout
 type ServiceTrafficSettingsFanout = OpenAPIServiceTrafficSettingsFanout
 type ServiceTrafficMaintenanceFanout = OpenAPIServiceTrafficMaintenanceFanout
 
-const openAPITypesSpecSHA256 = "bb9ce2394ecdcf539f5aa774a25f86a38e5f48aad950ddf358e6da140bad1549"
+const openAPITypesSpecSHA256 = "a6d465c547baf5789a303c65a7557885cb4ba6c86408f2c88b51add967e40b9b"
