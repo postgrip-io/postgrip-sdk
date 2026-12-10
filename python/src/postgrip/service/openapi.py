@@ -8,8 +8,8 @@ import re
 from typing import Any, Literal, Mapping, Protocol, Sequence, TypeAlias, TypedDict, cast
 from urllib.parse import quote, urlencode
 
-OPENAPI_SPEC_SHA256 = 'bb9ce2394ecdcf539f5aa774a25f86a38e5f48aad950ddf358e6da140bad1549'
-OPENAPI_CONTRACT_BUNDLE_SHA256 = 'ccd84bb9fcfa81d0a9ecfcca6ca92b95e1a1f7c6761ccb976964a7810c43f837'
+OPENAPI_SPEC_SHA256 = 'a6d465c547baf5789a303c65a7557885cb4ba6c86408f2c88b51add967e40b9b'
+OPENAPI_CONTRACT_BUNDLE_SHA256 = 'cfcb390491b1e100c333fb7a755c2465806a27350d48612ccd183b9ba93bbfd3'
 OPENAPI_OPERATION_COUNT = 128
 OPENAPI_CLIENT_OPERATION_COUNT = 128
 

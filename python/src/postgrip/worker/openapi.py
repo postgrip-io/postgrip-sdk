@@ -9,7 +9,7 @@ from typing import Any, Literal, Mapping, Protocol, Sequence, TypeAlias, TypedDi
 from urllib.parse import quote, urlencode
 
 OPENAPI_SPEC_SHA256 = '67aceecf2ecd2efc22dba857f51fecfb2992e49d0d47dbbd08f695e6298326f2'
-OPENAPI_CONTRACT_BUNDLE_SHA256 = 'ccd84bb9fcfa81d0a9ecfcca6ca92b95e1a1f7c6761ccb976964a7810c43f837'
+OPENAPI_CONTRACT_BUNDLE_SHA256 = 'cfcb390491b1e100c333fb7a755c2465806a27350d48612ccd183b9ba93bbfd3'
 OPENAPI_OPERATION_COUNT = 22
 OPENAPI_CLIENT_OPERATION_COUNT = 22
 
