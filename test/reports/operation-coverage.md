@@ -1,6 +1,6 @@
 # Unified SDK operation coverage
 
-Contract bundle: `ccd84bb9fcfa81d0a9ecfcca6ca92b95e1a1f7c6761ccb976964a7810c43f837`
+Contract bundle: `cfcb390491b1e100c333fb7a755c2465806a27350d48612ccd183b9ba93bbfd3`
 
 | Operations | Documented | SDK-generated | cURL | Protocol exceptions | Recorded-tested | Nightly-owned | Pre-release-owned | Production-smoke-owned |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
