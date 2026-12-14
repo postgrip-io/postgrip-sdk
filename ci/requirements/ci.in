@@ -1,2 +1,2 @@
-coverage==7.15.0
+coverage==7.18.0
 jsonschema>=4.23,<5
